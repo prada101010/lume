@@ -22,6 +22,17 @@ jobs:
         run: cargo test --workspace
       - name: Build release
         run: cargo build --workspace --release
+      - name: Package binaries
+        run: |
+          mkdir -p dist
+          cp target/release/lume dist/lume
+          cp target/release/lume-lab dist/lume-lab
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: lume-binaries
+          path: dist
+          retention-days: 30
       - name: Perft (release)
         run: |
           ./target/release/lume-lab perft --depth 5
