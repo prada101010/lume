@@ -84,10 +84,13 @@ the anchor gate; the engine never learns online during play.
 
 ## Putting trained weights in the repo
 
+The current generation 1 champion (promoted by `train.yml` run `51600653485`)
+is already tracked as `weights/lume.bin` and `policy/lume.bin`.
+
 `runs/` is ignored by git; training artifacts live there and are uploaded as the
-`lume-run` artifact. To publish a champion generation, copy only its weight and
-policy files into the tracked `weights/` and `policy/` directories (about 1.6 MB
-total), then commit them:
+`lume-run` artifact. To publish another champion generation, copy only its
+weight and policy files into the tracked `weights/` and `policy/` directories
+(about 1.6 MB total), then commit them:
 
 ```sh
 gh run download <run-id> --repo prada101010/lume -n lume-run -D /tmp/opencode/lume-run
