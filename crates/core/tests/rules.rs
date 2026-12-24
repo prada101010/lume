@@ -71,12 +71,12 @@ fn rok_raja_dan_ratu() {
 #[test]
 fn rok_dilarang_jika_raja_diserang_atau_melewati_serangan() {
     // The black rook on e8 checks the white king, so castling is illegal.
-    let mut board = Board::from_fen("4r3/8/8/8/8/8/8/R3K2R w KQ - 0 1").unwrap();
+    let mut board = Board::from_fen("4r1k1/8/8/8/8/8/8/R3K2R w KQ - 0 1").unwrap();
     let legal: Vec<String> = board.legal_moves().iter().map(|m| m.to_uci()).collect();
     assert!(!legal.contains(&"e1g1".to_string()));
     assert!(!legal.contains(&"e1c1".to_string()));
     // An attack on f1 blocks kingside castling; b1 being attacked does not block queenside.
-    let mut board = Board::from_fen("5r2/8/8/8/8/8/8/R3K2R w KQ - 0 1").unwrap();
+    let mut board = Board::from_fen("5rk1/8/8/8/8/8/8/R3K2R w KQ - 0 1").unwrap();
     let legal: Vec<String> = board.legal_moves().iter().map(|m| m.to_uci()).collect();
     assert!(!legal.contains(&"e1g1".to_string()));
     assert!(legal.contains(&"e1c1".to_string()));
