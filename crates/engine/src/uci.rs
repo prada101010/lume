@@ -1,11 +1,14 @@
 use std::io::{self, BufRead, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
 
 use lume_core::Move;
-use lume_engine::{Position, SearchInfo, SearchLimits, Searcher, MATE, MATE_BOUND};
+use lume_engine::{
+    Evaluator, Position, SearchInfo, SearchLimits, Searcher, MATE, MATE_BOUND,
+};
 
 const ENGINE_NAME: &str = "Lume 0.1.0";
 const AUTHOR: &str = "prada101010";
@@ -17,6 +20,7 @@ enum Command {
         limits: SearchLimits,
         stop: Arc<AtomicBool>,
     },
+    SetEvaluator(Evaluator),
     Quit,
 }
 
@@ -70,6 +74,10 @@ fn worker_loop(rx: Receiver<Command>) {
         match command {
             Command::SetPosition(pos) => position = pos,
             Command::Clear => searcher.clear(),
+            Command::SetEvaluator(evaluator) => {
+                searcher.set_evaluator(evaluator);
+                searcher.clear();
+            }
             Command::Go { limits, stop } => {
                 let result = searcher.search(&position, &limits, stop, |info| print_info(info));
                 if result.best_move == Move::NONE {
@@ -172,6 +180,34 @@ fn stop_search(current: &mut Option<Arc<AtomicBool>>) {
     }
 }
 
+fn handle_setoption(
+    tokens: &[&str],
+    tx: &Sender<Command>,
+    current_stop: &mut Option<Arc<AtomicBool>>,
+) {
+    if tokens.len() < 3
+        || !tokens[0].eq_ignore_ascii_case("name")
+        || !tokens[1].eq_ignore_ascii_case("EvalFile")
+        || !tokens[2].eq_ignore_ascii_case("value")
+    {
+        return;
+    }
+    stop_search(current_stop);
+    let value = tokens[3..].join(" ");
+    let loaded = if value.is_empty() || value == "handcrafted" || value == "<internal>" {
+        Ok(Evaluator::handcrafted())
+    } else {
+        Evaluator::load(Path::new(&value))
+    };
+    match loaded {
+        Ok(evaluator) => {
+            let _ = tx.send(Command::SetEvaluator(evaluator));
+            send_line(&format!("info string EvalFile loaded: {value}"));
+        }
+        Err(err) => send_line(&format!("info string EvalFile error: {err}")),
+    }
+}
+
 fn main() {
     let (tx, rx): (Sender<Command>, Receiver<Command>) = mpsc::channel();
     let worker = thread::spawn(move || worker_loop(rx));
@@ -188,6 +224,7 @@ fn main() {
             "uci" => {
                 send_line(&format!("id name {ENGINE_NAME}"));
                 send_line(&format!("id author {AUTHOR}"));
+                send_line("option name EvalFile type string default handcrafted");
                 send_line("uciok");
             }
             "isready" => send_line("readyok"),
@@ -211,6 +248,7 @@ fn main() {
                 current_stop = Some(stop.clone());
                 let _ = tx.send(Command::Go { limits, stop });
             }
+            "setoption" => handle_setoption(&tokens[1..], &tx, &mut current_stop),
             "stop" => stop_search(&mut current_stop),
             "quit" => {
                 stop_search(&mut current_stop);

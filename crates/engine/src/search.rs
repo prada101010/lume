@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use lume_core::{Board, Color, Move, PieceKind};
 
-use crate::eval::{evaluate, PIECE_VALUE};
+use crate::eval::{Evaluator, PIECE_VALUE};
 use crate::position::Position;
 
 pub const MATE: i32 = 30_000;
@@ -128,6 +128,7 @@ pub struct Searcher {
     killers: [[Move; 2]; MAX_PLY + 1],
     history_heuristic: [[[i32; 64]; 64]; 2],
     keys: Vec<u64>,
+    evaluator: Evaluator,
 }
 
 impl Default for Searcher {
@@ -148,7 +149,18 @@ impl Searcher {
             killers: [[Move::NONE; 2]; MAX_PLY + 1],
             history_heuristic: [[[0; 64]; 64]; 2],
             keys: Vec::new(),
+            evaluator: Evaluator::handcrafted(),
         }
+    }
+
+    /// Replace the evaluation weights. TT scores depend on the evaluator, so call
+    /// `clear()` before searching if this searcher has already been used.
+    pub fn set_evaluator(&mut self, evaluator: Evaluator) {
+        self.evaluator = evaluator;
+    }
+
+    pub fn evaluator(&self) -> &Evaluator {
+        &self.evaluator
     }
 
     /// Clear the transposition table and heuristic history (`ucinewgame`).
@@ -404,7 +416,7 @@ impl Searcher {
             return 0;
         }
         if ply >= MAX_PLY {
-            return evaluate(board);
+            return self.evaluator.evaluate(board);
         }
         if board.halfmove >= 100 || self.is_repetition(board) {
             return 0;
@@ -490,7 +502,7 @@ impl Searcher {
             return 0;
         }
         if ply >= MAX_PLY {
-            return evaluate(board);
+            return self.evaluator.evaluate(board);
         }
         if board.halfmove >= 100 || self.is_repetition(board) {
             return 0;
@@ -501,7 +513,7 @@ impl Searcher {
         if in_check {
             best_score = -INF;
         } else {
-            let stand_pat = evaluate(board);
+            let stand_pat = self.evaluator.evaluate(board);
             if stand_pat >= beta {
                 return stand_pat;
             }
