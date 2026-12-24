@@ -30,6 +30,16 @@ jobs:
           ./target/release/lume-lab perft --depth 4 --fen "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8"
       - name: Self-play smoke match
         run: ./target/release/lume-lab match --games 2 --depth 3 --opening-plies 4
+      - name: Evolve smoke test (fresh + resume)
+        run: |
+          rm -rf runs/ci-smoke
+          FLAGS="--dir runs/ci-smoke --generations 1 --games 8 --depth 3 --opening-plies 4 --max-plies 80 --min-pairs 2 --max-pairs 2 --anchor-pairs 1 --z 0.5 --epochs 2 --threads 2 --seed 7"
+          ./target/release/lume-lab evolve $FLAGS
+          ./target/release/lume-lab evolve $FLAGS
+          test -f runs/ci-smoke/weights/gen-0000.bin
+          test -f runs/ci-smoke/data/attempt-0002.bin
+          test -f runs/ci-smoke/logs/attempt-0002.txt
+          grep -q '^attempt=2$' runs/ci-smoke/state.txt
       - name: UCI smoke test
         run: |
           { printf 'uci\nisready\nposition startpos moves e2e4 e7e5\ngo depth 3\n'; sleep 2; printf 'quit\n'; } | ./target/release/lume > uci.out
@@ -37,3 +47,7 @@ jobs:
           grep -q '^uciok$' uci.out
           grep -q '^readyok$' uci.out
           grep -Eq '^bestmove [a-h][1-8][a-h][1-8][qrbn]?$' uci.out
+          { printf 'uci\nsetoption name EvalFile value runs/ci-smoke/weights/gen-0000.bin\nisready\nposition startpos\ngo depth 2\n'; sleep 1; printf 'quit\n'; } | ./target/release/lume > uci-eval.out
+          cat uci-eval.out
+          grep -q 'EvalFile loaded' uci-eval.out
+          grep -Eq '^bestmove [a-h][1-8][a-h][1-8][qrbn]?$' uci-eval.out

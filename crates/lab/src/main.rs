@@ -1,28 +1,18 @@
+mod data;
+mod evolve;
+mod rng;
+mod train;
+
+use std::path::PathBuf;
 use std::process;
 use std::time::Instant;
 
 use lume_core::{perft, Board, Color, Move};
 use lume_engine::{GameStatus, Position, SearchLimits, Searcher};
 
-struct Rng(u64);
-
-impl Rng {
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    fn below(&mut self, n: usize) -> usize {
-        if n == 0 {
-            0
-        } else {
-            (self.next_u64() % n as u64) as usize
-        }
-    }
-}
+use evolve::{run_evolve, EvolveConfig, GateConfig};
+use rng::Rng;
+use train::TrainConfig;
 
 fn flag_value(args: &[String], flag: &str) -> Option<String> {
     args.iter()
@@ -39,6 +29,19 @@ fn parse_flag<T: std::str::FromStr>(args: &[String], flag: &str) -> Result<Optio
             .map(Some)
             .map_err(|_| format!("invalid value for {flag}: {text}")),
     }
+}
+
+fn parse_limits(args: &[String], default_depth: u8) -> Result<SearchLimits, String> {
+    let depth = parse_flag::<u8>(args, "--depth")?;
+    let movetime = parse_flag::<u64>(args, "--movetime")?;
+    let nodes = parse_flag::<u64>(args, "--nodes")?;
+    Ok(if let Some(ms) = movetime {
+        SearchLimits::from_movetime(ms)
+    } else if let Some(count) = nodes {
+        SearchLimits::from_nodes(count)
+    } else {
+        SearchLimits::from_depth(depth.unwrap_or(default_depth))
+    })
 }
 
 fn command_perft(args: &[String]) -> Result<(), String> {
@@ -74,29 +77,16 @@ struct MatchConfig {
 
 fn parse_match_config(args: &[String]) -> Result<MatchConfig, String> {
     let games = parse_flag::<usize>(args, "--games")?.unwrap_or(2);
-    let depth = parse_flag::<u8>(args, "--depth")?;
-    let movetime = parse_flag::<u64>(args, "--movetime")?;
-    let nodes = parse_flag::<u64>(args, "--nodes")?;
-    let limits = if let Some(ms) = movetime {
-        SearchLimits::from_movetime(ms)
-    } else if let Some(count) = nodes {
-        SearchLimits::from_nodes(count)
-    } else {
-        SearchLimits::from_depth(depth.unwrap_or(4))
-    };
+    if games == 0 {
+        return Err("--games must be positive".to_string());
+    }
     Ok(MatchConfig {
         games,
-        limits,
+        limits: parse_limits(args, 4)?,
         opening_plies: parse_flag::<usize>(args, "--opening-plies")?.unwrap_or(4),
         seed: parse_flag::<u64>(args, "--seed")?.unwrap_or(1),
         max_plies: parse_flag::<usize>(args, "--max-plies")?.unwrap_or(200),
     })
-}
-
-enum Outcome {
-    WhiteWin,
-    BlackWin,
-    Draw,
 }
 
 fn status_text(status: GameStatus) -> String {
@@ -120,7 +110,7 @@ fn command_match(args: &[String]) -> Result<(), String> {
     for game in 0..config.games {
         searcher.clear();
         let mut position = Position::startpos();
-        let mut rng = Rng(config.seed.wrapping_add((game as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+        let mut rng = Rng::new(config.seed.wrapping_add((game as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
         let mut plies = 0usize;
 
         while plies < config.max_plies && position.status() == GameStatus::Ongoing {
@@ -142,34 +132,24 @@ fn command_match(args: &[String]) -> Result<(), String> {
         }
 
         let status = position.status();
-        let outcome = match status {
+        match status {
             GameStatus::Checkmate {
                 winner: Color::White,
             } => {
                 white_wins += 1;
-                Outcome::WhiteWin
+                println!("game {}: 1-0 ({}, {plies} plies)", game + 1, status_text(status));
             }
             GameStatus::Checkmate {
                 winner: Color::Black,
             } => {
                 black_wins += 1;
-                Outcome::BlackWin
+                println!("game {}: 0-1 ({}, {plies} plies)", game + 1, status_text(status));
             }
             _ => {
                 draws += 1;
-                Outcome::Draw
+                println!("game {}: 1/2-1/2 ({}, {plies} plies)", game + 1, status_text(status));
             }
-        };
-        let score = match outcome {
-            Outcome::WhiteWin => "1-0",
-            Outcome::BlackWin => "0-1",
-            Outcome::Draw => "1/2-1/2",
-        };
-        println!(
-            "game {}: {score} ({}, {plies} plies)",
-            game + 1,
-            status_text(status)
-        );
+        }
     }
 
     let total = config.games.max(1) as f64;
@@ -181,11 +161,98 @@ fn command_match(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn command_evolve(args: &[String]) -> Result<(), String> {
+    let dir = PathBuf::from(flag_value(args, "--dir").unwrap_or_else(|| "runs/default".to_string()));
+    let attempts = parse_flag::<usize>(args, "--generations")?.unwrap_or(1);
+    let games = parse_flag::<usize>(args, "--games")?.unwrap_or(24);
+    let threads = parse_flag::<usize>(args, "--threads")?.unwrap_or(0);
+    let opening_plies = parse_flag::<usize>(args, "--opening-plies")?.unwrap_or(4);
+    let max_plies = parse_flag::<usize>(args, "--max-plies")?.unwrap_or(160);
+    let limits = parse_limits(args, 4)?;
+    let replay = parse_flag::<usize>(args, "--replay")?.unwrap_or(2);
+    let epochs = parse_flag::<usize>(args, "--epochs")?.unwrap_or(4);
+    let lr = parse_flag::<f64>(args, "--lr")?.unwrap_or(1.0);
+    let temp = parse_flag::<f64>(args, "--temp")?.unwrap_or(400.0);
+    let seed = parse_flag::<u64>(args, "--seed")?.unwrap_or(1);
+    let min_pairs = parse_flag::<usize>(args, "--min-pairs")?.unwrap_or(4);
+    let max_pairs = parse_flag::<usize>(args, "--max-pairs")?.unwrap_or(24);
+    let anchor_pairs = parse_flag::<usize>(args, "--anchor-pairs")?.unwrap_or(4);
+    let z_accept = parse_flag::<f64>(args, "--z")?.unwrap_or(1.64);
+    let z_anchor = parse_flag::<f64>(args, "--anchor-z")?.unwrap_or(1.64);
+    let init = flag_value(args, "--init").map(PathBuf::from);
+
+    if attempts == 0 {
+        return Err("--generations must be positive".to_string());
+    }
+    if games == 0 {
+        return Err("--games must be positive".to_string());
+    }
+    if opening_plies > max_plies {
+        return Err("--opening-plies cannot exceed --max-plies".to_string());
+    }
+    if min_pairs == 0 || max_pairs < min_pairs {
+        return Err("need 1 <= --min-pairs <= --max-pairs".to_string());
+    }
+    if anchor_pairs == 0 {
+        return Err("--anchor-pairs must be positive".to_string());
+    }
+    if epochs == 0 {
+        return Err("--epochs must be positive".to_string());
+    }
+    if !(lr > 0.0) || !lr.is_finite() {
+        return Err("--lr must be a positive finite number".to_string());
+    }
+    if !(temp > 0.0) || !temp.is_finite() {
+        return Err("--temp must be a positive finite number".to_string());
+    }
+    if z_accept <= 0.0 || z_anchor <= 0.0 {
+        return Err("--z and --anchor-z must be positive".to_string());
+    }
+
+    let gate = GateConfig {
+        min_pairs,
+        max_pairs,
+        anchor_pairs,
+        z_accept,
+        z_anchor,
+        opening_plies,
+        max_plies,
+        limits: limits.clone(),
+        seed,
+    };
+    let train = TrainConfig {
+        epochs,
+        learning_rate: lr,
+        temperature: temp,
+        seed,
+    };
+    let config = EvolveConfig {
+        dir,
+        attempts,
+        games,
+        threads,
+        opening_plies,
+        max_plies,
+        limits,
+        replay,
+        train,
+        gate,
+        init,
+        seed,
+    };
+    run_evolve(&config)
+}
+
 fn print_usage() {
     println!("Lume lab");
     println!("  lume-lab perft [--depth N] [--fen \"FEN\"]");
     println!("  lume-lab match [--games N] [--depth D | --movetime MS | --nodes N]");
     println!("                  [--opening-plies K] [--seed S] [--max-plies M]");
+    println!("  lume-lab evolve [--dir PATH] [--generations A] [--games G] [--threads T]");
+    println!("                  [--depth D | --movetime MS | --nodes N] [--opening-plies K]");
+    println!("                  [--max-plies M] [--replay R] [--epochs E] [--lr L] [--temp T]");
+    println!("                  [--min-pairs P] [--max-pairs P] [--anchor-pairs P]");
+    println!("                  [--z Z] [--anchor-z Z] [--init WEIGHTS.bin] [--seed S]");
 }
 
 fn main() {
@@ -197,6 +264,7 @@ fn main() {
     let result = match args[0].as_str() {
         "perft" => command_perft(&args[1..]),
         "match" => command_match(&args[1..]),
+        "evolve" => command_evolve(&args[1..]),
         "-h" | "--help" | "help" => {
             print_usage();
             Ok(())
