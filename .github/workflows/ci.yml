@@ -66,3 +66,23 @@ jobs:
           grep -q 'EvalFile loaded' uci-eval.out
           grep -q 'PolicyFile loaded' uci-eval.out
           grep -Eq '^bestmove [a-h][1-8][a-h][1-8][qrbn]?$' uci-eval.out
+
+  binaries-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release
+        run: cargo build --workspace --release
+      - name: Package binaries
+        run: |
+          mkdir -p dist
+          cp target/release/lume dist/lume
+          cp target/release/lume-lab dist/lume-lab
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: lume-binaries-arm64
+          path: dist
+          retention-days: 30
