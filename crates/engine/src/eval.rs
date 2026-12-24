@@ -141,7 +141,8 @@ impl Evaluator {
         }
         let mut b1 = Vec::with_capacity(HIDDEN);
         for h in 0..HIDDEN {
-            b1.push(init_noise(h as u32 + 0x51A7, 8));
+            // Small positive biases keep every hidden unit initially active.
+            b1.push(4 + init_noise(h as u32 + 0x51A7, 8).abs());
         }
         let mut w2 = Vec::with_capacity(HIDDEN);
         for h in 0..HIDDEN {

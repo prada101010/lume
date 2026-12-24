@@ -6,11 +6,17 @@ use lume_engine::{
 use crate::data::{PolicySample, Sample};
 use crate::rng::Rng;
 
-/// Gain applied to the sparse hidden layer gradient relative to the linear skip.
-const HIDDEN_LR_GAIN: f64 = 0.01;
-const W1_CLAMP: f64 = 4.0;
-const W2_CLAMP: f64 = 1024.0;
-const B2_CLAMP: f64 = 10_000.0;
+/// Step sizes are scaled down from the user-facing learning rate because
+/// sparse per-sample SGD touches the shared hidden/output parameters on every
+/// position. Unscaled updates quickly saturate the hidden layer after a few
+/// thousand samples.
+const LINEAR_LR_SCALE: f64 = 0.05;
+const HIDDEN_LR_GAIN: f64 = 0.005;
+const OUTPUT_LR_GAIN: f64 = 0.001;
+const W1_CLAMP: f64 = 0.5;
+const B1_CLAMP: f64 = 2.0;
+const W2_CLAMP: f64 = 32.0;
+const B2_CLAMP: f64 = 64.0;
 
 #[derive(Clone, Debug)]
 pub struct TrainConfig {
@@ -112,9 +118,11 @@ pub fn train_nnue(samples: &[Sample], initial: &Evaluator, config: &TrainConfig)
             let out = linear_score + b2 + hidden_score;
             let prob = sigmoid(out / temperature);
             let g = learning_rate * (prob - sample.target);
+            let linear_gain = g * LINEAR_LR_SCALE;
 
             for &(index, sign) in &sample.linear {
-                linear[index] = (linear[index] - g * sign).clamp(-10_000.0, 10_000.0);
+                linear[index] =
+                    (linear[index] - linear_gain * sign).clamp(-10_000.0, 10_000.0);
             }
 
             let hidden_gain = g * HIDDEN_LR_GAIN;
@@ -126,7 +134,7 @@ pub fn train_nnue(samples: &[Sample], initial: &Evaluator, config: &TrainConfig)
                 } else {
                     0.0
                 };
-                b1[h] = (b1[h] - d_acc[h]).clamp(-W1_CLAMP, W1_CLAMP);
+                b1[h] = (b1[h] - d_acc[h]).clamp(-B1_CLAMP, B1_CLAMP);
             }
             for &feature in &sample.hidden {
                 let base = feature * HIDDEN;
@@ -137,9 +145,9 @@ pub fn train_nnue(samples: &[Sample], initial: &Evaluator, config: &TrainConfig)
                 }
             }
             for h in 0..HIDDEN {
-                w2[h] = (w2[h] - g * act[h]).clamp(-W2_CLAMP, W2_CLAMP);
+                w2[h] = (w2[h] - g * OUTPUT_LR_GAIN * act[h]).clamp(-W2_CLAMP, W2_CLAMP);
             }
-            b2 = (b2 - g).clamp(-B2_CLAMP, B2_CLAMP);
+            b2 = (b2 - g * OUTPUT_LR_GAIN).clamp(-B2_CLAMP, B2_CLAMP);
         }
     }
 
@@ -187,7 +195,7 @@ pub fn train_policy(samples: &[PolicySample], initial: &Policy, config: &TrainCo
         .iter()
         .map(|&w| w as f64 / POLICY_SCALE as f64)
         .collect();
-    let learning_rate = config.learning_rate.max(0.0) * 0.25;
+    let learning_rate = config.learning_rate.max(0.0) * LINEAR_LR_SCALE;
     let mut prepared: Vec<PreparedPolicy> = Vec::new();
     for sample in samples {
         let Ok(board) = Board::from_fen(&sample.fen) else {
