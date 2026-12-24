@@ -1,8 +1,12 @@
 use std::io::{self, BufRead, Write};
 use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::{self, Receiver, Sender};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::thread;
 
 use lume_core::Move;
@@ -13,6 +17,7 @@ use lume_engine::{
 const ENGINE_NAME: &str = "Lume 0.1.0";
 const AUTHOR: &str = "prada101010";
 
+#[cfg(not(target_arch = "wasm32"))]
 enum Command {
     SetPosition(Position),
     Clear,
@@ -68,6 +73,7 @@ fn print_info(info: &SearchInfo) {
     send_line(&line);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn worker_loop(rx: Receiver<Command>) {
     let mut searcher = Searcher::new();
     let mut position = Position::startpos();
@@ -179,12 +185,30 @@ fn parse_go(tokens: &[&str]) -> SearchLimits {
     limits
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn stop_search(current: &mut Option<Arc<AtomicBool>>) {
     if let Some(flag) = current.take() {
         flag.store(true, Ordering::Relaxed);
     }
 }
 
+fn load_evaluator(value: &str) -> Result<Evaluator, String> {
+    if value.is_empty() || value == "handcrafted" || value == "<internal>" {
+        Ok(Evaluator::handcrafted())
+    } else {
+        Evaluator::load(Path::new(value)).map_err(|err| err.to_string())
+    }
+}
+
+fn load_policy(value: &str) -> Result<Policy, String> {
+    if value.is_empty() || value == "zero" || value == "<internal>" {
+        Ok(Policy::zero())
+    } else {
+        Policy::load(Path::new(value)).map_err(|err| err.to_string())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn handle_setoption(
     tokens: &[&str],
     tx: &Sender<Command>,
@@ -200,12 +224,7 @@ fn handle_setoption(
     let value = tokens[3..].join(" ");
     if option.eq_ignore_ascii_case("EvalFile") {
         stop_search(current_stop);
-        let loaded = if value.is_empty() || value == "handcrafted" || value == "<internal>" {
-            Ok(Evaluator::handcrafted())
-        } else {
-            Evaluator::load(Path::new(&value))
-        };
-        match loaded {
+        match load_evaluator(&value) {
             Ok(evaluator) => {
                 let _ = tx.send(Command::SetEvaluator(evaluator));
                 send_line(&format!("info string EvalFile loaded: {value}"));
@@ -214,12 +233,7 @@ fn handle_setoption(
         }
     } else if option.eq_ignore_ascii_case("PolicyFile") {
         stop_search(current_stop);
-        let loaded = if value.is_empty() || value == "zero" || value == "<internal>" {
-            Ok(Policy::zero())
-        } else {
-            Policy::load(Path::new(&value))
-        };
-        match loaded {
+        match load_policy(&value) {
             Ok(policy) => {
                 let _ = tx.send(Command::SetPolicy(policy));
                 send_line(&format!("info string PolicyFile loaded: {value}"));
@@ -229,6 +243,38 @@ fn handle_setoption(
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn handle_setoption(tokens: &[&str], searcher: &mut Searcher) {
+    if tokens.len() < 3
+        || !tokens[0].eq_ignore_ascii_case("name")
+        || !tokens[2].eq_ignore_ascii_case("value")
+    {
+        return;
+    }
+    let option = tokens[1];
+    let value = tokens[3..].join(" ");
+    if option.eq_ignore_ascii_case("EvalFile") {
+        match load_evaluator(&value) {
+            Ok(evaluator) => {
+                searcher.set_evaluator(evaluator);
+                searcher.clear();
+                send_line(&format!("info string EvalFile loaded: {value}"));
+            }
+            Err(err) => send_line(&format!("info string EvalFile error: {err}")),
+        }
+    } else if option.eq_ignore_ascii_case("PolicyFile") {
+        match load_policy(&value) {
+            Ok(policy) => {
+                searcher.set_policy(policy);
+                searcher.clear();
+                send_line(&format!("info string PolicyFile loaded: {value}"));
+            }
+            Err(err) => send_line(&format!("info string PolicyFile error: {err}")),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
     let (tx, rx): (Sender<Command>, Receiver<Command>) = mpsc::channel();
     let worker = thread::spawn(move || worker_loop(rx));
@@ -283,4 +329,46 @@ fn main() {
     stop_search(&mut current_stop);
     let _ = tx.send(Command::Quit);
     let _ = worker.join();
+}
+
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    let mut searcher = Searcher::new();
+    let mut position = Position::startpos();
+    let stdin = io::stdin();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.is_empty() {
+            continue;
+        }
+        match tokens[0] {
+            "uci" => {
+                send_line(&format!("id name {ENGINE_NAME}"));
+                send_line(&format!("id author {AUTHOR}"));
+                send_line("option name EvalFile type string default handcrafted");
+                send_line("option name PolicyFile type string default <internal>");
+                send_line("uciok");
+            }
+            "isready" => send_line("readyok"),
+            "ucinewgame" => searcher.clear(),
+            "position" => match parse_position(&tokens[1..]) {
+                Ok(pos) => position = pos,
+                Err(err) => send_line(&format!("info string position error: {err}")),
+            },
+            "go" => {
+                let limits = parse_go(&tokens[1..]);
+                let result = searcher.search_local(&position, &limits, print_info);
+                if result.best_move == Move::NONE {
+                    send_line("info string no legal moves");
+                    send_line("bestmove 0000");
+                } else {
+                    send_line(&format!("bestmove {}", result.best_move.to_uci()));
+                }
+            }
+            "setoption" => handle_setoption(&tokens[1..], &mut searcher),
+            "quit" => break,
+            _ => {}
+        }
+    }
 }

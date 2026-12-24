@@ -30,7 +30,7 @@ jobs:
       - name: Upload binaries
         uses: actions/upload-artifact@v4
         with:
-          name: lume-binaries
+          name: lume-binaries-x86_64
           path: dist
           retention-days: 30
       - name: Perft (release)
@@ -85,4 +85,26 @@ jobs:
         with:
           name: lume-binaries-arm64
           path: dist
+          retention-days: 30
+
+  wasm-engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+      - name: Build wasm engine
+        run: cargo build -p lume-engine --bin lume --target wasm32-wasip1 --release
+      - name: Package wasm
+        run: |
+          mkdir -p dist
+          cp target/wasm32-wasip1/release/lume.wasm dist/lume.wasm
+      - name: Upload wasm engine
+        uses: actions/upload-artifact@v4
+        with:
+          name: lume-wasm
+          path: dist/lume.wasm
           retention-days: 30
