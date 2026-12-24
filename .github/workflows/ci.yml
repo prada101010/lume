@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets
+      - name: Test
+        run: cargo test --workspace
+      - name: Build release
+        run: cargo build --workspace --release
+      - name: Perft (release)
+        run: |
+          ./target/release/lume-lab perft --depth 5
+          ./target/release/lume-lab perft --depth 4 --fen "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+          ./target/release/lume-lab perft --depth 5 --fen "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1"
+          ./target/release/lume-lab perft --depth 4 --fen "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8"
+      - name: Self-play smoke match
+        run: ./target/release/lume-lab match --games 2 --depth 3 --opening-plies 4
+      - name: UCI smoke test
+        run: |
+          { printf 'uci\nisready\nposition startpos moves e2e4 e7e5\ngo depth 3\n'; sleep 2; printf 'quit\n'; } | ./target/release/lume > uci.out
+          cat uci.out
+          grep -q '^uciok$' uci.out
+          grep -q '^readyok$' uci.out
+          grep -Eq '^bestmove [a-h][1-8][a-h][1-8][qrbn]?$' uci.out

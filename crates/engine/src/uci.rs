@@ -1,0 +1,226 @@
+use std::io::{self, BufRead, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::thread;
+
+use lume_core::Move;
+use lume_engine::{Position, SearchInfo, SearchLimits, Searcher, MATE, MATE_BOUND};
+
+const ENGINE_NAME: &str = "Lume 0.1.0";
+const AUTHOR: &str = "prada101010";
+
+enum Command {
+    SetPosition(Position),
+    Clear,
+    Go {
+        limits: SearchLimits,
+        stop: Arc<AtomicBool>,
+    },
+    Quit,
+}
+
+fn send_line(line: &str) {
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
+}
+
+fn score_text(score: i32) -> String {
+    if score >= MATE_BOUND {
+        let plies = (MATE - score).max(1);
+        format!("mate {}", (plies + 1) / 2)
+    } else if score <= -MATE_BOUND {
+        let plies = (MATE + score).max(1);
+        format!("mate -{}", (plies + 1) / 2)
+    } else {
+        format!("cp {score}")
+    }
+}
+
+fn print_info(info: &SearchInfo) {
+    let nps = if info.time_ms > 0 {
+        info.nodes.saturating_mul(1000) / info.time_ms
+    } else {
+        info.nodes.saturating_mul(1000)
+    };
+    let mut line = format!(
+        "info depth {} score {} nodes {} time {} nps {}",
+        info.depth,
+        score_text(info.score),
+        info.nodes,
+        info.time_ms,
+        nps
+    );
+    if !info.pv.is_empty() {
+        line.push_str(" pv");
+        for mv in &info.pv {
+            line.push(' ');
+            line.push_str(&mv.to_uci());
+        }
+    }
+    send_line(&line);
+}
+
+fn worker_loop(rx: Receiver<Command>) {
+    let mut searcher = Searcher::new();
+    let mut position = Position::startpos();
+    while let Ok(command) = rx.recv() {
+        match command {
+            Command::SetPosition(pos) => position = pos,
+            Command::Clear => searcher.clear(),
+            Command::Go { limits, stop } => {
+                let result = searcher.search(&position, &limits, stop, |info| print_info(info));
+                if result.best_move == Move::NONE {
+                    send_line("info string no legal moves");
+                    send_line("bestmove 0000");
+                } else {
+                    send_line(&format!("bestmove {}", result.best_move.to_uci()));
+                }
+            }
+            Command::Quit => break,
+        }
+    }
+}
+
+fn parse_position(tokens: &[&str]) -> Result<Position, String> {
+    if tokens.is_empty() {
+        return Err("missing position mode".to_string());
+    }
+    let (mut position, mode_start) = if tokens[0] == "startpos" {
+        (Position::startpos(), 1)
+    } else if tokens[0] == "fen" {
+        let end = tokens.iter().position(|&t| t == "moves").unwrap_or(tokens.len());
+        if end < 7 {
+            return Err("incomplete FEN".to_string());
+        }
+        let fen = tokens[1..end].join(" ");
+        (Position::from_fen(&fen)?, end)
+    } else {
+        return Err(format!("unknown position mode: {}", tokens[0]));
+    };
+
+    if mode_start < tokens.len() {
+        if tokens[mode_start] != "moves" {
+            return Err(format!("expected 'moves', got '{}'", tokens[mode_start]));
+        }
+        for text in &tokens[mode_start + 1..] {
+            position.apply_uci(text)?;
+        }
+    }
+    Ok(position)
+}
+
+fn parse_go(tokens: &[&str]) -> SearchLimits {
+    let mut limits = SearchLimits::default();
+    let mut i = 0;
+    while i < tokens.len() {
+        match tokens[i] {
+            "depth" => {
+                if let Some(value) = tokens.get(i + 1).and_then(|v| v.parse::<u8>().ok()) {
+                    limits.depth = Some(value);
+                }
+                i += 2;
+            }
+            "nodes" => {
+                if let Some(value) = tokens.get(i + 1).and_then(|v| v.parse::<u64>().ok()) {
+                    limits.nodes = Some(value);
+                }
+                i += 2;
+            }
+            "movetime" => {
+                if let Some(value) = tokens.get(i + 1).and_then(|v| v.parse::<u64>().ok()) {
+                    limits.movetime = Some(value);
+                }
+                i += 2;
+            }
+            "wtime" => {
+                limits.wtime = tokens.get(i + 1).and_then(|v| v.parse::<u64>().ok());
+                i += 2;
+            }
+            "btime" => {
+                limits.btime = tokens.get(i + 1).and_then(|v| v.parse::<u64>().ok());
+                i += 2;
+            }
+            "winc" => {
+                limits.winc = tokens.get(i + 1).and_then(|v| v.parse::<u64>().ok());
+                i += 2;
+            }
+            "binc" => {
+                limits.binc = tokens.get(i + 1).and_then(|v| v.parse::<u64>().ok());
+                i += 2;
+            }
+            "movestogo" => {
+                limits.movestogo = tokens.get(i + 1).and_then(|v| v.parse::<u32>().ok());
+                i += 2;
+            }
+            "infinite" | "ponder" => {
+                limits.infinite = true;
+                i += 1;
+            }
+            "searchmoves" => break,
+            _ => i += 1,
+        }
+    }
+    limits
+}
+
+fn stop_search(current: &mut Option<Arc<AtomicBool>>) {
+    if let Some(flag) = current.take() {
+        flag.store(true, Ordering::Relaxed);
+    }
+}
+
+fn main() {
+    let (tx, rx): (Sender<Command>, Receiver<Command>) = mpsc::channel();
+    let worker = thread::spawn(move || worker_loop(rx));
+    let mut current_stop: Option<Arc<AtomicBool>> = None;
+
+    let stdin = io::stdin();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.is_empty() {
+            continue;
+        }
+        match tokens[0] {
+            "uci" => {
+                send_line(&format!("id name {ENGINE_NAME}"));
+                send_line(&format!("id author {AUTHOR}"));
+                send_line("uciok");
+            }
+            "isready" => send_line("readyok"),
+            "ucinewgame" => {
+                stop_search(&mut current_stop);
+                let _ = tx.send(Command::Clear);
+            }
+            "position" => {
+                stop_search(&mut current_stop);
+                match parse_position(&tokens[1..]) {
+                    Ok(pos) => {
+                        let _ = tx.send(Command::SetPosition(pos));
+                    }
+                    Err(err) => send_line(&format!("info string position error: {err}")),
+                }
+            }
+            "go" => {
+                stop_search(&mut current_stop);
+                let limits = parse_go(&tokens[1..]);
+                let stop = Arc::new(AtomicBool::new(false));
+                current_stop = Some(stop.clone());
+                let _ = tx.send(Command::Go { limits, stop });
+            }
+            "stop" => stop_search(&mut current_stop),
+            "quit" => {
+                stop_search(&mut current_stop);
+                let _ = tx.send(Command::Quit);
+                break;
+            }
+            _ => {}
+        }
+    }
+    stop_search(&mut current_stop);
+    let _ = tx.send(Command::Quit);
+    let _ = worker.join();
+}

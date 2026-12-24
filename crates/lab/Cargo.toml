@@ -1,0 +1,13 @@
+[package]
+name = "lume-lab"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "lume-lab"
+path = "src/main.rs"
+
+[dependencies]
+lume-core = { path = "../core" }
+lume-engine = { path = "../engine" }
