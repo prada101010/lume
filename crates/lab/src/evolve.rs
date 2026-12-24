@@ -627,7 +627,7 @@ fn learn_from_evolve(config: &EvolveConfig) -> Result<(), String> {
             ),
         ];
 
-        let if_promoted_file = if promoted {
+        if promoted {
             let new_gen = state.champion_gen + 1;
             let rel = format!("weights/gen-{new_gen:04}.bin");
             candidate
@@ -635,10 +635,7 @@ fn learn_from_evolve(config: &EvolveConfig) -> Result<(), String> {
                 .map_err(|err| format!("save promoted weights: {err}"))?;
             state.champion_gen = new_gen;
             state.champion_file = rel;
-            Some(state.champion_file.clone())
-        } else {
-            None
-        };
+        }
         state.attempt = attempt;
         save_state(&config.dir, &state)?;
 
@@ -648,15 +645,15 @@ fn learn_from_evolve(config: &EvolveConfig) -> Result<(), String> {
         for line in &lines {
             println!("[evolve] {line}");
         }
+        let champion_note = if promoted {
+            state.champion_file.as_str()
+        } else {
+            "unchanged"
+        };
         println!(
-            "[evolve] attempt {attempt} data saved to {}; champion generation {} ({})",
+            "[evolve] attempt {attempt} data saved to {}; champion generation {} ({champion_note})",
             data_path.display(),
-            state.champion_gen,
-            if_promoted_file.is_some() {
-                state.champion_file.as_str()
-            } else {
-                "unchanged"
-            }
+            state.champion_gen
         );
     }
     Ok(())
