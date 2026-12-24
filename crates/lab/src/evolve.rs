@@ -75,6 +75,25 @@ fn result_code(status: GameStatus) -> u8 {
     }
 }
 
+fn status_text(status: GameStatus) -> &'static str {
+    match status {
+        GameStatus::Ongoing => "move limit",
+        GameStatus::Checkmate { .. } => "checkmate",
+        GameStatus::Stalemate => "stalemate",
+        GameStatus::FiftyMove => "fifty-move",
+        GameStatus::Threefold => "threefold",
+        GameStatus::InsufficientMaterial => "insufficient material",
+    }
+}
+
+fn result_text(result: u8) -> &'static str {
+    match result {
+        RESULT_WHITE_WIN => "1-0",
+        RESULT_BLACK_WIN => "0-1",
+        _ => "1/2-1/2",
+    }
+}
+
 fn weaker_limits(limits: &SearchLimits) -> SearchLimits {
     let mut weaker = limits.clone();
     if let Some(depth) = weaker.depth {
@@ -94,6 +113,8 @@ fn play_selfplay_game(
     max_plies: usize,
     explore_permille: usize,
     seed: u64,
+    game_number: usize,
+    total_games: usize,
 ) -> (Vec<Sample>, Vec<PolicySample>, GameStats) {
     let mut rng = Rng::new(seed);
     let opening = random_opening(&mut rng, opening_plies.min(max_plies));
@@ -128,7 +149,8 @@ fn play_selfplay_game(
         plies += 1;
     }
 
-    let result = result_code(position.status());
+    let status = position.status();
+    let result = result_code(status);
     let samples = boards
         .iter()
         .map(|(board, score)| Sample::from_board_with_score(board, result, *score as i32))
@@ -139,6 +161,12 @@ fn play_selfplay_game(
         RESULT_BLACK_WIN => stats.black_wins = 1,
         _ => stats.draws = 1,
     }
+    println!(
+        "[evolve] selfplay game {game_number}/{total_games}: {} ({}, {plies} plies, {} samples)",
+        result_text(result),
+        status_text(status),
+        boards.len()
+    );
     (samples, policy_samples, stats)
 }
 
@@ -187,6 +215,8 @@ pub fn generate_selfplay(
                         cfg.max_plies,
                         cfg.explore_permille,
                         seed,
+                        game_index + 1,
+                        cfg.games,
                     );
                     samples.append(&mut game_samples);
                     policy_samples.append(&mut game_policy);
@@ -371,6 +401,14 @@ pub fn run_gate(
                 &mut opponent_searcher,
             );
             champion_stats.push_pair(a + b);
+            println!(
+                "[evolve] champion gate pair {}/{}: candidate {:.1}/2 score={:.1}% z={:.2}",
+                champion_stats.n,
+                max_pairs,
+                a + b,
+                champion_stats.score_pct(),
+                champion_stats.z()
+            );
             if champion_stats.n >= config.min_pairs.min(max_pairs)
                 && champion_stats.mean() > 0.0
                 && champion_stats.z() >= config.z_accept
@@ -405,6 +443,14 @@ pub fn run_gate(
                 &mut opponent_searcher,
             );
             anchor_stats.push_pair(a + b);
+            println!(
+                "[evolve] anchor gate pair {}/{}: candidate {:.1}/2 score={:.1}% z={:.2}",
+                anchor_stats.n,
+                anchor_pairs,
+                a + b,
+                anchor_stats.score_pct(),
+                anchor_stats.z()
+            );
         }
         // Reject only if the candidate is clearly worse than the anchor.
         anchor_passed = anchor_stats.z() > -config.z_anchor;
