@@ -2,7 +2,8 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use lume_core::{Board, Color};
+use lume_core::{Board, Color, Move};
+
 
 pub const MAX_FEATURES: usize = 32;
 pub const RESULT_BLACK_WIN: u8 = 0;
@@ -10,6 +11,8 @@ pub const RESULT_DRAW: u8 = 1;
 pub const RESULT_WHITE_WIN: u8 = 2;
 
 const DATA_MAGIC: &[u8; 8] = b"LUMED002";
+const POLICY_MAGIC: &[u8; 8] = b"LUMPD001";
+const MAX_FEN_LEN: usize = 256;
 const SIGN_BIT: u16 = 0x8000;
 const INDEX_MASK: u16 = 0x01FF;
 
@@ -190,9 +193,96 @@ pub fn read_samples(path: &Path) -> io::Result<Vec<Sample>> {
     Ok(samples)
 }
 
+/// One teacher label for policy distillation: position plus search best move.
+#[derive(Clone, Debug)]
+pub struct PolicySample {
+    pub fen: String,
+    pub mv: Move,
+}
+
+pub fn write_policy_samples(path: &Path, samples: &[PolicySample]) -> io::Result<()> {
+    let mut bytes = Vec::with_capacity(12 + samples.len() * 64);
+    bytes.extend_from_slice(POLICY_MAGIC);
+    bytes.extend_from_slice(&(samples.len() as u32).to_le_bytes());
+    for sample in samples {
+        let fen = sample.fen.as_bytes();
+        let len = fen.len().min(MAX_FEN_LEN) as u16;
+        bytes.extend_from_slice(&len.to_le_bytes());
+        bytes.extend_from_slice(&fen[..len as usize]);
+        bytes.extend_from_slice(&sample.mv.to_bits().to_le_bytes());
+    }
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, &bytes)?;
+    fs::rename(&tmp, path)
+}
+
+pub fn read_policy_samples(path: &Path) -> io::Result<Vec<PolicySample>> {
+    let invalid = |message: &str| io::Error::new(io::ErrorKind::InvalidData, message.to_string());
+    let bytes = fs::read(path)?;
+    if bytes.len() < 12 {
+        return Err(invalid("policy data file too short"));
+    }
+    if &bytes[0..8] != POLICY_MAGIC {
+        return Err(invalid("bad policy data magic"));
+    }
+    let count = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    if count > (bytes.len() - 12) / 4 {
+        return Err(invalid("policy sample count exceeds file size"));
+    }
+    let mut samples = Vec::with_capacity(count);
+    let mut offset = 12;
+    for _ in 0..count {
+        if offset + 2 > bytes.len() {
+            return Err(invalid("truncated policy sample"));
+        }
+        let len = u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap()) as usize;
+        offset += 2;
+        if len > MAX_FEN_LEN || offset + len + 2 > bytes.len() {
+            return Err(invalid("truncated policy sample"));
+        }
+        let fen = std::str::from_utf8(&bytes[offset..offset + len])
+            .map_err(|_| invalid("invalid UTF-8 in policy sample"))?
+            .to_string();
+        offset += len;
+        let bits = u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap());
+        offset += 2;
+        samples.push(PolicySample {
+            fen,
+            mv: Move::from_bits(bits),
+        });
+    }
+    if offset != bytes.len() {
+        return Err(invalid("trailing bytes in policy data file"));
+    }
+    Ok(samples)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn policy_sample_roundtrip() {
+        let board = Board::startpos();
+        let mv = board.parse_uci_move("e2e4").unwrap();
+        let samples = vec![PolicySample {
+            fen: board.to_fen(),
+            mv,
+        }];
+        let path =
+            std::env::temp_dir().join(format!("lume-policy-{}.bin", std::process::id()));
+        write_policy_samples(&path, &samples).unwrap();
+        let loaded = read_policy_samples(&path).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].fen, samples[0].fen);
+        assert_eq!(loaded[0].mv, mv);
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn sample_roundtrip_through_file() {

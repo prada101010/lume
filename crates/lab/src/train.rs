@@ -1,6 +1,9 @@
-use lume_engine::{Evaluator, ACT_MAX, FEATURES, HIDDEN, NNUE_INPUTS, W1_SCALE, W2_SCALE};
+use lume_core::Board;
+use lume_engine::{
+    Evaluator, Policy, ACT_MAX, FEATURES, HIDDEN, NNUE_INPUTS, POLICY_SCALE, W1_SCALE, W2_SCALE,
+};
 
-use crate::data::Sample;
+use crate::data::{PolicySample, Sample};
 use crate::rng::Rng;
 
 /// Gain applied to the sparse hidden layer gradient relative to the linear skip.
@@ -171,6 +174,80 @@ pub fn train_nnue(samples: &[Sample], initial: &Evaluator, config: &TrainConfig)
         .expect("weight dimensions match evaluator")
 }
 
+struct PreparedPolicy {
+    moves: Vec<[usize; 4]>,
+    target: usize,
+}
+
+/// Distill teacher best moves into the linear move-ordering policy with
+/// softmax cross-entropy over each position's legal moves.
+pub fn train_policy(samples: &[PolicySample], initial: &Policy, config: &TrainConfig) -> Policy {
+    let mut weights: Vec<f64> = initial
+        .weights()
+        .iter()
+        .map(|&w| w as f64 / POLICY_SCALE as f64)
+        .collect();
+    let learning_rate = config.learning_rate.max(0.0) * 0.25;
+    let mut prepared: Vec<PreparedPolicy> = Vec::new();
+    for sample in samples {
+        let Ok(board) = Board::from_fen(&sample.fen) else {
+            continue;
+        };
+        let legal = board.legal_moves();
+        let Some(target) = legal.iter().position(|&mv| mv == sample.mv) else {
+            continue;
+        };
+        let moves = legal
+            .iter()
+            .map(|&mv| Policy::feature_indices(&board, mv))
+            .collect();
+        prepared.push(PreparedPolicy { moves, target });
+    }
+
+    let mut order: Vec<usize> = (0..prepared.len()).collect();
+    let mut rng = Rng::new(config.seed ^ 0x504F_4C49_4359);
+    for _ in 0..config.epochs {
+        rng.shuffle(&mut order);
+        for &sample_index in &order {
+            let sample = &prepared[sample_index];
+            let mut scores = Vec::with_capacity(sample.moves.len());
+            for features in &sample.moves {
+                let mut score = 0.0;
+                for &index in features {
+                    score += weights[index];
+                }
+                scores.push(score);
+            }
+            let max = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let mut sum = 0.0;
+            for score in &scores {
+                sum += (*score - max).exp();
+            }
+            for (i, &features) in sample.moves.iter().enumerate() {
+                let prob = (scores[i] - max).exp() / sum;
+                let target = if i == sample.target { 1.0 } else { 0.0 };
+                let step = learning_rate * (prob - target);
+                if step.abs() < 1e-12 {
+                    continue;
+                }
+                for &index in &features {
+                    weights[index] = (weights[index] - step).clamp(-256.0, 256.0);
+                }
+            }
+        }
+    }
+
+    let quantized: Vec<i32> = weights
+        .iter()
+        .map(|w| {
+            (w * POLICY_SCALE as f64)
+                .round()
+                .clamp(-500_000.0, 500_000.0) as i32
+        })
+        .collect();
+    Policy::from_weights(&quantized).expect("policy weight count matches")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,5 +295,25 @@ mod tests {
         };
         let trained = train_nnue(&samples, &start, &config);
         assert_ne!(trained.w1(), start.w1());
+    }
+
+    #[test]
+    fn policy_trainer_learns_teacher_move() {
+        let board = Board::startpos();
+        let teacher = board.parse_uci_move("e2e4").unwrap();
+        let other = board.parse_uci_move("a2a3").unwrap();
+        let samples = vec![PolicySample {
+            fen: board.to_fen(),
+            mv: teacher,
+        }];
+        let config = TrainConfig {
+            epochs: 40,
+            learning_rate: 2.0,
+            temperature: 400.0,
+            seed: 5,
+        };
+        let trained = train_policy(&samples, &Policy::zero(), &config);
+        assert!(trained.score(&board, teacher) > trained.score(&board, other));
+        assert!(trained.weights().iter().any(|&w| w != 0));
     }
 }

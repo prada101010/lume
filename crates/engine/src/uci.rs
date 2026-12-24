@@ -7,7 +7,7 @@ use std::thread;
 
 use lume_core::Move;
 use lume_engine::{
-    Evaluator, Position, SearchInfo, SearchLimits, Searcher, MATE, MATE_BOUND,
+    Evaluator, Policy, Position, SearchInfo, SearchLimits, Searcher, MATE, MATE_BOUND,
 };
 
 const ENGINE_NAME: &str = "Lume 0.1.0";
@@ -21,6 +21,7 @@ enum Command {
         stop: Arc<AtomicBool>,
     },
     SetEvaluator(Evaluator),
+    SetPolicy(Policy),
     Quit,
 }
 
@@ -76,6 +77,10 @@ fn worker_loop(rx: Receiver<Command>) {
             Command::Clear => searcher.clear(),
             Command::SetEvaluator(evaluator) => {
                 searcher.set_evaluator(evaluator);
+                searcher.clear();
+            }
+            Command::SetPolicy(policy) => {
+                searcher.set_policy(policy);
                 searcher.clear();
             }
             Command::Go { limits, stop } => {
@@ -187,24 +192,40 @@ fn handle_setoption(
 ) {
     if tokens.len() < 3
         || !tokens[0].eq_ignore_ascii_case("name")
-        || !tokens[1].eq_ignore_ascii_case("EvalFile")
         || !tokens[2].eq_ignore_ascii_case("value")
     {
         return;
     }
-    stop_search(current_stop);
+    let option = tokens[1];
     let value = tokens[3..].join(" ");
-    let loaded = if value.is_empty() || value == "handcrafted" || value == "<internal>" {
-        Ok(Evaluator::handcrafted())
-    } else {
-        Evaluator::load(Path::new(&value))
-    };
-    match loaded {
-        Ok(evaluator) => {
-            let _ = tx.send(Command::SetEvaluator(evaluator));
-            send_line(&format!("info string EvalFile loaded: {value}"));
+    if option.eq_ignore_ascii_case("EvalFile") {
+        stop_search(current_stop);
+        let loaded = if value.is_empty() || value == "handcrafted" || value == "<internal>" {
+            Ok(Evaluator::handcrafted())
+        } else {
+            Evaluator::load(Path::new(&value))
+        };
+        match loaded {
+            Ok(evaluator) => {
+                let _ = tx.send(Command::SetEvaluator(evaluator));
+                send_line(&format!("info string EvalFile loaded: {value}"));
+            }
+            Err(err) => send_line(&format!("info string EvalFile error: {err}")),
         }
-        Err(err) => send_line(&format!("info string EvalFile error: {err}")),
+    } else if option.eq_ignore_ascii_case("PolicyFile") {
+        stop_search(current_stop);
+        let loaded = if value.is_empty() || value == "zero" || value == "<internal>" {
+            Ok(Policy::zero())
+        } else {
+            Policy::load(Path::new(&value))
+        };
+        match loaded {
+            Ok(policy) => {
+                let _ = tx.send(Command::SetPolicy(policy));
+                send_line(&format!("info string PolicyFile loaded: {value}"));
+            }
+            Err(err) => send_line(&format!("info string PolicyFile error: {err}")),
+        }
     }
 }
 
@@ -225,6 +246,7 @@ fn main() {
                 send_line(&format!("id name {ENGINE_NAME}"));
                 send_line(&format!("id author {AUTHOR}"));
                 send_line("option name EvalFile type string default handcrafted");
+                send_line("option name PolicyFile type string default <internal>");
                 send_line("uciok");
             }
             "isready" => send_line("readyok"),

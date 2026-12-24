@@ -37,9 +37,12 @@ jobs:
           ./target/release/lume-lab evolve $FLAGS
           ./target/release/lume-lab evolve $FLAGS
           test -f runs/ci-smoke/weights/gen-0000.bin
+          test -f runs/ci-smoke/policy/gen-0000.bin
           test -f runs/ci-smoke/data/attempt-0002.bin
+          test -f runs/ci-smoke/data/policy-attempt-0002.bin
           test -f runs/ci-smoke/logs/attempt-0002.txt
           grep -q '^attempt=2$' runs/ci-smoke/state.txt
+          grep -q '^policy_file=policy/' runs/ci-smoke/state.txt
       - name: UCI smoke test
         run: |
           { printf 'uci\nisready\nposition startpos moves e2e4 e7e5\ngo depth 3\n'; sleep 2; printf 'quit\n'; } | ./target/release/lume > uci.out
@@ -47,7 +50,8 @@ jobs:
           grep -q '^uciok$' uci.out
           grep -q '^readyok$' uci.out
           grep -Eq '^bestmove [a-h][1-8][a-h][1-8][qrbn]?$' uci.out
-          { printf 'uci\nsetoption name EvalFile value runs/ci-smoke/weights/gen-0000.bin\nisready\nposition startpos\ngo depth 2\n'; sleep 1; printf 'quit\n'; } | ./target/release/lume > uci-eval.out
+          { printf 'uci\nsetoption name EvalFile value runs/ci-smoke/weights/gen-0000.bin\nsetoption name PolicyFile value runs/ci-smoke/policy/gen-0000.bin\nisready\nposition startpos\ngo depth 2\n'; sleep 1; printf 'quit\n'; } | ./target/release/lume > uci-eval.out
           cat uci-eval.out
           grep -q 'EvalFile loaded' uci-eval.out
+          grep -q 'PolicyFile loaded' uci-eval.out
           grep -Eq '^bestmove [a-h][1-8][a-h][1-8][qrbn]?$' uci-eval.out

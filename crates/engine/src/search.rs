@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use lume_core::{Board, Color, Move, PieceKind};
 
 use crate::eval::{Evaluator, PIECE_VALUE};
+use crate::policy::Policy;
 use crate::position::Position;
 
 pub const MATE: i32 = 30_000;
@@ -129,6 +130,7 @@ pub struct Searcher {
     history_heuristic: [[[i32; 64]; 64]; 2],
     keys: Vec<u64>,
     evaluator: Evaluator,
+    policy: Policy,
 }
 
 impl Default for Searcher {
@@ -150,6 +152,7 @@ impl Searcher {
             history_heuristic: [[[0; 64]; 64]; 2],
             keys: Vec::new(),
             evaluator: Evaluator::handcrafted(),
+            policy: Policy::zero(),
         }
     }
 
@@ -161,6 +164,15 @@ impl Searcher {
 
     pub fn evaluator(&self) -> &Evaluator {
         &self.evaluator
+    }
+
+    /// Replace the learned move-ordering policy.
+    pub fn set_policy(&mut self, policy: Policy) {
+        self.policy = policy;
+    }
+
+    pub fn policy(&self) -> &Policy {
+        &self.policy
     }
 
     /// Clear the transposition table and heuristic history (`ucinewgame`).
@@ -601,10 +613,12 @@ impl Searcher {
                 return 790_000;
             }
         }
+        let policy_score = self.policy.score(board, mv).saturating_mul(1024);
         if let Some(piece) = board.squares[mv.from_sq()] {
-            return self.history_heuristic[piece.color.index()][mv.from_sq()][mv.to_sq()];
+            return self.history_heuristic[piece.color.index()][mv.from_sq()][mv.to_sq()]
+                .saturating_add(policy_score);
         }
-        0
+        policy_score
     }
 
     fn extract_pv(&self, root: &Board, best_move: Move) -> Vec<Move> {

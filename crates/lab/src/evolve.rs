@@ -4,13 +4,14 @@ use std::path::{Path, PathBuf};
 use std::thread;
 
 use lume_core::{Board, Color, Move};
-use lume_engine::{Evaluator, GameStatus, Position, SearchLimits, Searcher};
+use lume_engine::{Evaluator, GameStatus, Policy, Position, SearchLimits, Searcher};
 
 use crate::data::{
-    read_samples, write_samples, Sample, RESULT_BLACK_WIN, RESULT_DRAW, RESULT_WHITE_WIN,
+    read_policy_samples, read_samples, write_policy_samples, write_samples, PolicySample, Sample,
+    RESULT_BLACK_WIN, RESULT_DRAW, RESULT_WHITE_WIN,
 };
 use crate::rng::Rng;
-use crate::train::{train_nnue, TrainConfig};
+use crate::train::{train_nnue, train_policy, TrainConfig};
 
 const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;
 
@@ -78,13 +79,14 @@ fn play_selfplay_game(
     opening_plies: usize,
     max_plies: usize,
     seed: u64,
-) -> (Vec<Sample>, GameStats) {
+) -> (Vec<Sample>, Vec<PolicySample>, GameStats) {
     let mut rng = Rng::new(seed);
     let opening = random_opening(&mut rng, opening_plies.min(max_plies));
     let mut position = Position::startpos();
     apply_opening(&mut position, &opening);
     let mut plies = opening.len();
     let mut boards: Vec<Board> = Vec::new();
+    let mut policy_samples: Vec<PolicySample> = Vec::new();
 
     while plies < max_plies && position.status() == GameStatus::Ongoing {
         let result = searcher.search_local(&position, limits, |_| {});
@@ -92,6 +94,10 @@ fn play_selfplay_game(
             break;
         }
         boards.push(position.board.clone());
+        policy_samples.push(PolicySample {
+            fen: position.board.to_fen(),
+            mv: result.best_move,
+        });
         position.apply(result.best_move);
         plies += 1;
     }
@@ -107,19 +113,23 @@ fn play_selfplay_game(
         RESULT_BLACK_WIN => stats.black_wins = 1,
         _ => stats.draws = 1,
     }
-    (samples, stats)
+    (samples, policy_samples, stats)
 }
 
-/// Generate self-play games with the given evaluator, in parallel across worker threads.
+/// Generate self-play games with the given evaluator and policy, in parallel
+/// across worker threads. Each searched position also yields a teacher
+/// best-move label for policy distillation.
 pub fn generate_selfplay(
     evaluator: &Evaluator,
+    policy: &Policy,
     config: &SelfPlayConfig,
-) -> (Vec<Sample>, GameStats) {
+) -> (Vec<Sample>, Vec<PolicySample>, GameStats) {
     if config.games == 0 {
-        return (Vec::new(), GameStats::default());
+        return (Vec::new(), Vec::new(), GameStats::default());
     }
     let workers = config.threads.max(1).min(config.games);
     let mut all_samples = Vec::new();
+    let mut all_policy = Vec::new();
     let mut total_stats = GameStats::default();
 
     thread::scope(|scope| {
@@ -132,16 +142,19 @@ pub fn generate_selfplay(
             }
             let cfg = config.clone();
             let eval = evaluator.clone();
+            let pol = policy.clone();
             handles.push(scope.spawn(move || {
                 let mut searcher = Searcher::new();
                 searcher.set_evaluator(eval);
+                searcher.set_policy(pol);
                 let mut samples = Vec::new();
+                let mut policy_samples = Vec::new();
                 let mut stats = GameStats::default();
                 for game_index in start..end {
                     let seed = cfg
                         .seed
                         .wrapping_add((game_index as u64).wrapping_mul(GOLDEN));
-                    let (mut game_samples, game_stats) = play_selfplay_game(
+                    let (mut game_samples, mut game_policy, game_stats) = play_selfplay_game(
                         &mut searcher,
                         &cfg.limits,
                         cfg.opening_plies,
@@ -149,19 +162,21 @@ pub fn generate_selfplay(
                         seed,
                     );
                     samples.append(&mut game_samples);
+                    policy_samples.append(&mut game_policy);
                     stats.add(game_stats);
                 }
-                (samples, stats)
+                (samples, policy_samples, stats)
             }));
         }
         for handle in handles {
-            let (samples, stats) = handle.join().expect("self-play worker panicked");
+            let (samples, policy_samples, stats) = handle.join().expect("self-play worker panicked");
             all_samples.extend(samples);
+            all_policy.extend(policy_samples);
             total_stats.add(stats);
         }
     });
 
-    (all_samples, total_stats)
+    (all_samples, all_policy, total_stats)
 }
 
 #[derive(Clone)]
@@ -282,18 +297,22 @@ fn play_match_game(
     }
 }
 
-fn new_searcher(evaluator: &Evaluator) -> Searcher {
+fn new_searcher(evaluator: &Evaluator, policy: &Policy) -> Searcher {
     let mut searcher = Searcher::new();
     searcher.set_evaluator(evaluator.clone());
+    searcher.set_policy(policy.clone());
     searcher
 }
 
-/// Gate: candidate must beat the champion (sequential paired test) and must not be
-/// significantly worse than the fixed anchor.
+/// Gate: candidate (eval + policy) must beat the champion (sequential paired
+/// test) and must not be significantly worse than the fixed anchor.
 pub fn run_gate(
     candidate: &Evaluator,
+    candidate_policy: &Policy,
     champion: &Evaluator,
+    champion_policy: &Policy,
     anchor: &Evaluator,
+    anchor_policy: &Policy,
     config: &GateConfig,
 ) -> GateReport {
     let max_pairs = config.max_pairs.max(1);
@@ -305,8 +324,8 @@ pub fn run_gate(
     let mut champion_stats = PairedStats::default();
     let mut champion_passed = false;
     {
-        let mut candidate_searcher = new_searcher(candidate);
-        let mut opponent_searcher = new_searcher(champion);
+        let mut candidate_searcher = new_searcher(candidate, candidate_policy);
+        let mut opponent_searcher = new_searcher(champion, champion_policy);
         for opening in &openings {
             let a = play_match_game(
                 true,
@@ -339,8 +358,8 @@ pub fn run_gate(
     let mut anchor_passed = false;
     if champion_passed {
         let anchor_pairs = config.anchor_pairs.max(1).min(max_pairs);
-        let mut candidate_searcher = new_searcher(candidate);
-        let mut opponent_searcher = new_searcher(anchor);
+        let mut candidate_searcher = new_searcher(candidate, candidate_policy);
+        let mut opponent_searcher = new_searcher(anchor, anchor_policy);
         for opening in openings.iter().take(anchor_pairs) {
             let a = play_match_game(
                 true,
@@ -398,6 +417,7 @@ struct RunState {
     attempt: u64,
     champion_gen: u64,
     champion_file: String,
+    policy_file: String,
     anchor_file: String,
 }
 
@@ -414,6 +434,7 @@ fn load_state(dir: &Path) -> Result<Option<RunState>, String> {
     let mut attempt = None;
     let mut champion_gen = None;
     let mut champion_file = None;
+    let mut policy_file = None;
     let mut anchor_file = None;
     for line in text.lines() {
         let Some((key, value)) = line.split_once('=') else {
@@ -423,27 +444,37 @@ fn load_state(dir: &Path) -> Result<Option<RunState>, String> {
             "attempt" => attempt = value.trim().parse::<u64>().ok(),
             "champion_gen" => champion_gen = value.trim().parse::<u64>().ok(),
             "champion_file" => champion_file = Some(value.trim().to_string()),
+            "policy_file" => policy_file = Some(value.trim().to_string()),
             "anchor_file" => anchor_file = Some(value.trim().to_string()),
             _ => {}
         }
     }
-    match (attempt, champion_gen, champion_file, anchor_file) {
-        (Some(attempt), Some(champion_gen), Some(champion_file), Some(anchor_file)) => {
-            Ok(Some(RunState {
-                attempt,
-                champion_gen,
-                champion_file,
-                anchor_file,
-            }))
-        }
+    match (attempt, champion_gen, champion_file, policy_file, anchor_file) {
+        (
+            Some(attempt),
+            Some(champion_gen),
+            Some(champion_file),
+            Some(policy_file),
+            Some(anchor_file),
+        ) => Ok(Some(RunState {
+            attempt,
+            champion_gen,
+            champion_file,
+            policy_file,
+            anchor_file,
+        })),
         _ => Err(format!("incomplete state file {}", path.display())),
     }
 }
 
 fn save_state(dir: &Path, state: &RunState) -> Result<(), String> {
     let content = format!(
-        "attempt={}\nchampion_gen={}\nchampion_file={}\nanchor_file={}\n",
-        state.attempt, state.champion_gen, state.champion_file, state.anchor_file
+        "attempt={}\nchampion_gen={}\nchampion_file={}\npolicy_file={}\nanchor_file={}\n",
+        state.attempt,
+        state.champion_gen,
+        state.champion_file,
+        state.policy_file,
+        state.anchor_file
     );
     write_atomic(&state_path(dir), content.as_bytes())
         .map_err(|err| format!("write state: {err}"))
@@ -470,10 +501,15 @@ fn init_run(config: &EvolveConfig) -> Result<RunState, String> {
     evaluator
         .save(&gen0)
         .map_err(|err| format!("save initial weights: {err}"))?;
+    let policy0 = config.dir.join("policy/gen-0000.bin");
+    Policy::zero()
+        .save(&policy0)
+        .map_err(|err| format!("save initial policy: {err}"))?;
     let state = RunState {
         attempt: 0,
         champion_gen: 0,
         champion_file: "weights/gen-0000.bin".to_string(),
+        policy_file: "policy/gen-0000.bin".to_string(),
         anchor_file: "weights/gen-0000.bin".to_string(),
     };
     save_state(&config.dir, &state)?;
@@ -500,6 +536,10 @@ fn data_file(dir: &Path, attempt: u64) -> PathBuf {
     dir.join(format!("data/attempt-{attempt:04}.bin"))
 }
 
+fn policy_data_file(dir: &Path, attempt: u64) -> PathBuf {
+    dir.join(format!("data/policy-attempt-{attempt:04}.bin"))
+}
+
 fn learn_from_evolve(config: &EvolveConfig) -> Result<(), String> {
     fs::create_dir_all(&config.dir).map_err(|err| format!("create run dir: {err}"))?;
     let mut state = match load_state(&config.dir)? {
@@ -522,11 +562,19 @@ fn learn_from_evolve(config: &EvolveConfig) -> Result<(), String> {
             .seed
             .wrapping_add(attempt.wrapping_mul(GOLDEN));
         let champion_path = config.dir.join(&state.champion_file);
+        let champion_policy_path = config.dir.join(&state.policy_file);
         let anchor_path = config.dir.join(&state.anchor_file);
         let champion = Evaluator::load(&champion_path)
             .map_err(|err| format!("load champion {}: {err}", champion_path.display()))?;
+        let champion_policy = Policy::load(&champion_policy_path).map_err(|err| {
+            format!(
+                "load champion policy {}: {err}",
+                champion_policy_path.display()
+            )
+        })?;
         let anchor = Evaluator::load(&anchor_path)
             .map_err(|err| format!("load anchor {}: {err}", anchor_path.display()))?;
+        let anchor_policy = Policy::zero();
 
         println!(
             "[evolve] attempt {attempt}: self-play {} games on {threads} threads ({}, opening {} plies)",
@@ -542,16 +590,21 @@ fn learn_from_evolve(config: &EvolveConfig) -> Result<(), String> {
             seed: attempt_seed ^ 0x5345_4C46_504C_4159,
             threads,
         };
-        let (new_samples, stats) = generate_selfplay(&champion, &selfplay_cfg);
+        let (new_samples, new_policy_samples, stats) =
+            generate_selfplay(&champion, &champion_policy, &selfplay_cfg);
         if new_samples.is_empty() {
             return Err(format!(
                 "attempt {attempt} produced no training positions; increase --games, --max-plies, or lower --opening-plies"
             ));
         }
         let new_count = new_samples.len();
+        let new_policy_count = new_policy_samples.len();
         let data_path = data_file(&config.dir, attempt);
         write_samples(&data_path, &new_samples)
             .map_err(|err| format!("write data {}: {err}", data_path.display()))?;
+        let policy_data_path = policy_data_file(&config.dir, attempt);
+        write_policy_samples(&policy_data_path, &new_policy_samples)
+            .map_err(|err| format!("write policy data {}: {err}", policy_data_path.display()))?;
 
         let mut all_samples: Vec<Sample> = Vec::new();
         let mut replay_count = 0usize;
@@ -565,7 +618,7 @@ fn learn_from_evolve(config: &EvolveConfig) -> Result<(), String> {
             }
         }
         prev_attempts.sort_unstable();
-        for prev in prev_attempts {
+        for &prev in &prev_attempts {
             let path = data_file(&config.dir, prev);
             let samples = read_samples(&path)
                 .map_err(|err| format!("read replay {}: {err}", path.display()))?;
@@ -574,13 +627,37 @@ fn learn_from_evolve(config: &EvolveConfig) -> Result<(), String> {
         }
         all_samples.extend(new_samples);
 
+        let mut all_policy: Vec<PolicySample> = Vec::new();
+        let mut policy_replay_count = 0usize;
+        for &prev in &prev_attempts {
+            let path = policy_data_file(&config.dir, prev);
+            if path.exists() {
+                let samples = read_policy_samples(&path)
+                    .map_err(|err| format!("read policy replay {}: {err}", path.display()))?;
+                policy_replay_count += samples.len();
+                all_policy.extend(samples);
+            }
+        }
+        all_policy.extend(new_policy_samples);
+
         let mut train_cfg = config.train.clone();
         train_cfg.seed = attempt_seed ^ 0x5452_4149_4E49_4E47;
         let candidate = train_nnue(&all_samples, &champion, &train_cfg);
+        let mut policy_train_cfg = train_cfg.clone();
+        policy_train_cfg.seed = attempt_seed ^ 0x504F_4C49_4359_5452;
+        let candidate_policy = train_policy(&all_policy, &champion_policy, &policy_train_cfg);
 
         let mut gate_cfg_run = gate_cfg.clone();
         gate_cfg_run.seed = attempt_seed ^ 0x4741_5445_5345_4544;
-        let report = run_gate(&candidate, &champion, &anchor, &gate_cfg_run);
+        let report = run_gate(
+            &candidate,
+            &candidate_policy,
+            &champion,
+            &champion_policy,
+            &anchor,
+            &anchor_policy,
+            &gate_cfg_run,
+        );
 
         let promoted = report.passed;
         let lines = vec![
@@ -600,6 +677,12 @@ fn learn_from_evolve(config: &EvolveConfig) -> Result<(), String> {
                 train_cfg.epochs,
                 train_cfg.learning_rate,
                 train_cfg.temperature
+            ),
+            format!(
+                "policy: samples={} (replay={policy_replay_count}, new={new_policy_count}) epochs={} lr={}",
+                all_policy.len(),
+                policy_train_cfg.epochs,
+                policy_train_cfg.learning_rate
             ),
             format!(
                 "champion gate: pairs={} score={:.1}% z={:.2} threshold={:.2} -> {}",
@@ -633,8 +716,13 @@ fn learn_from_evolve(config: &EvolveConfig) -> Result<(), String> {
             candidate
                 .save(&config.dir.join(&rel))
                 .map_err(|err| format!("save promoted weights: {err}"))?;
+            let policy_rel = format!("policy/gen-{new_gen:04}.bin");
+            candidate_policy
+                .save(&config.dir.join(&policy_rel))
+                .map_err(|err| format!("save promoted policy: {err}"))?;
             state.champion_gen = new_gen;
             state.champion_file = rel;
+            state.policy_file = policy_rel;
         }
         state.attempt = attempt;
         save_state(&config.dir, &state)?;
