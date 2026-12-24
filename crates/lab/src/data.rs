@@ -9,17 +9,19 @@ pub const RESULT_BLACK_WIN: u8 = 0;
 pub const RESULT_DRAW: u8 = 1;
 pub const RESULT_WHITE_WIN: u8 = 2;
 
-const DATA_MAGIC: &[u8; 8] = b"LUMED001";
+const DATA_MAGIC: &[u8; 8] = b"LUMED002";
 const SIGN_BIT: u16 = 0x8000;
 const INDEX_MASK: u16 = 0x01FF;
 
-/// One training position with its final game result (white POV).
-/// Feature bits: low 9 bits = kind * 64 + white-oriented square, bit 15 = black piece.
+/// One training position with its final game result (white POV) and side to move.
+/// Feature bits: low 9 bits = kind * 64 + own-oriented square, bit 15 = black piece.
 #[derive(Clone, Copy, Debug)]
 pub struct Sample {
     pub count: u8,
     pub features: [u16; MAX_FEATURES],
     pub result: u8,
+    /// 0 = white to move, 1 = black to move.
+    pub turn: u8,
 }
 
 #[inline]
@@ -28,12 +30,8 @@ pub fn feature_index(feature: u16) -> usize {
 }
 
 #[inline]
-pub fn feature_sign(feature: u16) -> f64 {
-    if feature & SIGN_BIT != 0 {
-        -1.0
-    } else {
-        1.0
-    }
+pub fn feature_is_black(feature: u16) -> bool {
+    feature & SIGN_BIT != 0
 }
 
 impl Sample {
@@ -42,6 +40,7 @@ impl Sample {
             count: 0,
             features: [0; MAX_FEATURES],
             result,
+            turn: if board.turn == Color::White { 0 } else { 1 },
         };
         for (sq, slot) in board.squares.iter().enumerate() {
             let Some(piece) = slot else { continue };
@@ -59,6 +58,53 @@ impl Sample {
         sample
     }
 
+    /// Convert the white-oriented sample into side-to-move POV training data:
+    /// returns linear skip features `(index, sign)` and hidden input indices.
+    pub fn stm_features(&self) -> (Vec<(usize, f64)>, Vec<usize>, f64) {
+        let stm_black = self.turn == 1;
+        let count = (self.count as usize).min(MAX_FEATURES);
+
+        // Find the side-to-move king in white-oriented coordinates.
+        let mut king_white_oriented = 0usize;
+        for &feature in &self.features[..count] {
+            let index = feature_index(feature);
+            let kind = index / 64;
+            if kind == 5 && feature_is_black(feature) == stm_black {
+                king_white_oriented = index % 64;
+                break;
+            }
+        }
+        // Stored squares are oriented to the piece's own color, so the
+        // side-to-move king already has the right perspective orientation.
+        let king_oriented = king_white_oriented;
+
+        let mut linear = Vec::with_capacity(count);
+        let mut hidden = Vec::with_capacity(count);
+        for &feature in &self.features[..count] {
+            let index = feature_index(feature);
+            let kind = index / 64;
+            let own_oriented = index % 64;
+            let piece_black = feature_is_black(feature);
+            let own = piece_black == stm_black;
+            // Pieces are flipped into the perspective's frame unless they are
+            // already oriented to it (own pieces).
+            let oriented = if own { own_oriented } else { own_oriented ^ 56 };
+            let sign = if own { 1.0 } else { -1.0 };
+            linear.push((kind * 64 + oriented, sign));
+            let slot = kind + if own { 0 } else { 6 };
+            hidden.push(king_oriented * (12 * 64) + slot * 64 + oriented);
+        }
+
+        let target_white = match self.result {
+            RESULT_BLACK_WIN => 0.0,
+            RESULT_DRAW => 0.5,
+            RESULT_WHITE_WIN => 1.0,
+            _ => 0.5,
+        };
+        let target = if stm_black { 1.0 - target_white } else { target_white };
+        (linear, hidden, target)
+    }
+
     pub fn encode(&self, out: &mut Vec<u8>) {
         let count = (self.count as usize).min(MAX_FEATURES);
         out.push(count as u8);
@@ -66,6 +112,7 @@ impl Sample {
             out.extend_from_slice(&feature.to_le_bytes());
         }
         out.push(self.result);
+        out.push(self.turn);
     }
 
     fn decode_at(bytes: &[u8], offset: usize) -> Option<(Sample, usize)> {
@@ -75,13 +122,15 @@ impl Sample {
         }
         let end = offset + 1 + count * 2;
         let result = *bytes.get(end)?;
-        if result > RESULT_WHITE_WIN {
+        let turn = *bytes.get(end + 1)?;
+        if result > RESULT_WHITE_WIN || turn > 1 {
             return None;
         }
         let mut sample = Sample {
             count: count as u8,
             features: [0; MAX_FEATURES],
             result,
+            turn,
         };
         for (i, slot) in sample.features.iter_mut().take(count).enumerate() {
             let start = offset + 1 + i * 2;
@@ -91,12 +140,12 @@ impl Sample {
             }
             *slot = raw;
         }
-        Some((sample, end + 1))
+        Some((sample, end + 2))
     }
 }
 
 pub fn write_samples(path: &Path, samples: &[Sample]) -> io::Result<()> {
-    let mut bytes = Vec::with_capacity(12 + samples.len() * 66);
+    let mut bytes = Vec::with_capacity(12 + samples.len() * 67);
     bytes.extend_from_slice(DATA_MAGIC);
     bytes.extend_from_slice(&(samples.len() as u32).to_le_bytes());
     for sample in samples {
@@ -122,9 +171,9 @@ pub fn read_samples(path: &Path) -> io::Result<Vec<Sample>> {
         return Err(invalid("bad data magic"));
     }
     let count = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
-    // Every record is at least 2 bytes (piece count + result), so this rejects
-    // absurd counts before allocating.
-    if count > (bytes.len() - 12) / 2 {
+    // Every record is at least 3 bytes (piece count + result + turn), so this
+    // rejects absurd counts before allocating.
+    if count > (bytes.len() - 12) / 3 {
         return Err(invalid("sample count exceeds file size"));
     }
     let mut samples = Vec::with_capacity(count);
@@ -159,6 +208,7 @@ mod tests {
         for (original, decoded) in samples.iter().zip(loaded.iter()) {
             assert_eq!(original.count, 32);
             assert_eq!(original.result, decoded.result);
+            assert_eq!(original.turn, decoded.turn);
             assert_eq!(
                 &original.features[..32],
                 &decoded.features[..32]

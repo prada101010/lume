@@ -10,7 +10,7 @@ use crate::data::{
     read_samples, write_samples, Sample, RESULT_BLACK_WIN, RESULT_DRAW, RESULT_WHITE_WIN,
 };
 use crate::rng::Rng;
-use crate::train::{train_linear, TrainConfig};
+use crate::train::{train_nnue, TrainConfig};
 
 const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;
 
@@ -576,7 +576,7 @@ fn learn_from_evolve(config: &EvolveConfig) -> Result<(), String> {
 
         let mut train_cfg = config.train.clone();
         train_cfg.seed = attempt_seed ^ 0x5452_4149_4E49_4E47;
-        let candidate = train_linear(&all_samples, &champion, &train_cfg);
+        let candidate = train_nnue(&all_samples, &champion, &train_cfg);
 
         let mut gate_cfg_run = gate_cfg.clone();
         gate_cfg_run.seed = attempt_seed ^ 0x4741_5445_5345_4544;

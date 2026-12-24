@@ -4,23 +4,29 @@ Chess engine in pure Rust. The long-term goal is a Stockfish-style engine
 (alpha-beta search, transposition table, self-play trained NNUE, UCI) built from
 scratch, with evaluation weights that evolve through gated self-play.
 
-## Status: Phase 2
+## Status: Phase 3
 
 - `crates/core` (`lume-core`): full legal chess rules, FEN, Zobrist hashing,
   make/unmake, repetition/50-move/insufficient-material helpers, perft.
 - `crates/engine` (`lume-engine`): alpha-beta search with iterative deepening,
   quiescence, transposition table, killer/history move ordering, time management,
-  trainable linear evaluation (piece x square weights, versioned `.bin` files),
-  UCI binary `lume` with `setoption name EvalFile value <weights.bin>`.
+  small quantized king-relative NNUE (384-weight piece-square skip connection +
+  16 hidden units over 49152 sparse `king x piece-slot x square` inputs,
+  quantized `i16`/`i32` inference), UCI binary `lume` with
+  `setoption name EvalFile value <weights.bin>`.
 - `crates/lab` (`lume-lab`): `perft`, Rust-native `match` runner, and a
   self-play evolution loop:
   1. self-play games with randomized openings (parallel threads),
-  2. logistic-regression training on game outcomes with replay buffer,
+  2. sparse logistic-regression training on side-to-move game outcomes with a
+     replay buffer (linear skip + hidden layer, then quantization),
   3. paired-color gate against the current champion, then an anchor check,
   4. resumable `state.txt`, versioned weights (`weights/gen-NNNN.bin`), logs and
      training data per attempt.
 
-All builds and tests run in GitHub Actions; see `.github/workflows/ci.yml`.
+The initial generation's linear skip is the handcrafted material + PST seed and
+its hidden layer starts near zero, so generation 0 is the Phase 1/2 evaluator and
+later generations grow it. All builds and tests run in GitHub Actions; see
+`.github/workflows/ci.yml`.
 
 ## Build and test
 
@@ -55,7 +61,8 @@ engine never learns online during play.
 ## Roadmap
 
 1. Phase 1: rules, perft, search, UCI, match runner.
-2. Phase 2 (current): trainable linear/PSQT evaluation, self-play data,
-   promotion gate, resumable `evolve`.
-3. Phase 3: small quantized NNUE trained in Rust, same loop.
+2. Phase 2: trainable linear/PSQT evaluation, self-play data, promotion gate,
+   resumable `evolve`.
+3. Phase 3 (current): small quantized king-relative NNUE trained in Rust, same
+   loop (`LUMEW002` weights files, `LUMED002` training data).
 4. Phase 4: deeper-search teacher, learned move ordering, optional GPU backend.

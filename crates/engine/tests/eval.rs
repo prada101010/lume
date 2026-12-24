@@ -10,10 +10,17 @@ fn handcrafted_evaluator_prefers_extra_queen() {
     assert!(evaluator.evaluate(&down_queen) < -500);
     let mut black_turn = up_queen.clone();
     black_turn.turn = Color::Black;
-    assert_eq!(
-        evaluator.evaluate(&black_turn),
-        -evaluator.evaluate(&up_queen)
-    );
+    assert!(evaluator.evaluate(&black_turn) < -500);
+}
+
+#[test]
+fn handcrafted_nnue_is_symmetric_under_color_and_rank_flip() {
+    let evaluator = Evaluator::handcrafted();
+    let white = Board::from_fen("4k3/8/8/8/8/8/8/3QK3 w - - 0 1").unwrap();
+    // Color + rank flip with side to move swapped: same geometry from the
+    // side-to-move perspective, so the evaluation must match.
+    let flipped = Board::from_fen("3qk3/8/8/8/8/8/8/4K3 b - - 0 1").unwrap();
+    assert_eq!(evaluator.evaluate(&white), evaluator.evaluate(&flipped));
 }
 
 #[test]

@@ -1,7 +1,13 @@
-use lume_engine::Evaluator;
+use lume_engine::{Evaluator, ACT_MAX, FEATURES, HIDDEN, NNUE_INPUTS, W1_SCALE, W2_SCALE};
 
-use crate::data::{feature_index, feature_sign, Sample, RESULT_BLACK_WIN, RESULT_DRAW, RESULT_WHITE_WIN};
+use crate::data::Sample;
 use crate::rng::Rng;
+
+/// Gain applied to the sparse hidden layer gradient relative to the linear skip.
+const HIDDEN_LR_GAIN: f64 = 0.01;
+const W1_CLAMP: f64 = 4.0;
+const W2_CLAMP: f64 = 1024.0;
+const B2_CLAMP: f64 = 10_000.0;
 
 #[derive(Clone, Debug)]
 pub struct TrainConfig {
@@ -31,56 +37,153 @@ fn sigmoid(x: f64) -> f64 {
     }
 }
 
-/// Train the linear evaluator by logistic regression on game outcomes (white POV).
-/// Target: 1.0 white win, 0.5 draw, 0.0 black win.
-pub fn train_linear(samples: &[Sample], initial: &Evaluator, config: &TrainConfig) -> Evaluator {
-    let mut weights: Vec<f64> = initial.weights().iter().map(|&w| w as f64).collect();
+struct Prepared {
+    linear: Vec<(usize, f64)>,
+    hidden: Vec<usize>,
+    target: f64,
+}
+
+/// Train the linear skip and the sparse hidden layer by logistic regression on
+/// side-to-move POV game outcomes (1.0 win, 0.5 draw, 0.0 loss).
+pub fn train_nnue(samples: &[Sample], initial: &Evaluator, config: &TrainConfig) -> Evaluator {
+    let mut linear: Vec<f64> = initial.weights().iter().map(|&w| w as f64).collect();
+    let mut w1: Vec<f64> = initial
+        .w1()
+        .iter()
+        .map(|&w| w as f64 / W1_SCALE as f64)
+        .collect();
+    let mut b1: Vec<f64> = initial
+        .b1()
+        .iter()
+        .map(|&w| w as f64 / W1_SCALE as f64)
+        .collect();
+    let mut w2: Vec<f64> = initial
+        .w2()
+        .iter()
+        .map(|&w| w as f64 / W2_SCALE as f64)
+        .collect();
+    let mut b2 = initial.b2() as f64;
+
     let temperature = config.temperature.max(1.0);
     let learning_rate = config.learning_rate.max(0.0);
-    let mut order: Vec<usize> = (0..samples.len()).collect();
-    let mut rng = Rng::new(config.seed ^ 0x5452_4149_4E31);
+    let prepared: Vec<Prepared> = samples
+        .iter()
+        .map(|sample| {
+            let (linear_features, hidden, target) = sample.stm_features();
+            Prepared {
+                linear: linear_features,
+                hidden,
+                target,
+            }
+        })
+        .collect();
+
+    let mut order: Vec<usize> = (0..prepared.len()).collect();
+    let mut rng = Rng::new(config.seed ^ 0x5452_4149_4E32);
 
     for _ in 0..config.epochs {
         rng.shuffle(&mut order);
         for &sample_index in &order {
-            let sample = &samples[sample_index];
-            let target = match sample.result {
-                RESULT_BLACK_WIN => 0.0,
-                RESULT_DRAW => 0.5,
-                RESULT_WHITE_WIN => 1.0,
-                _ => continue,
-            };
-            let count = (sample.count as usize).min(sample.features.len());
-            let mut score = 0.0;
-            for &feature in &sample.features[..count] {
-                score += feature_sign(feature) * weights[feature_index(feature)];
+            let sample = &prepared[sample_index];
+            let mut linear_score = 0.0;
+            for &(index, sign) in &sample.linear {
+                linear_score += sign * linear[index];
             }
-            let gradient = learning_rate * (sigmoid(score / temperature) - target);
-            for &feature in &sample.features[..count] {
-                let index = feature_index(feature);
-                let updated = weights[index] - gradient * feature_sign(feature);
-                weights[index] = updated.clamp(-10_000.0, 10_000.0);
+            let mut acc = [0.0f64; HIDDEN];
+            for h in 0..HIDDEN {
+                acc[h] = b1[h];
             }
+            for &feature in &sample.hidden {
+                let base = feature * HIDDEN;
+                for h in 0..HIDDEN {
+                    acc[h] += w1[base + h];
+                }
+            }
+            let mut act = [0.0f64; HIDDEN];
+            let mut hidden_score = 0.0;
+            for h in 0..HIDDEN {
+                let a = acc[h].clamp(0.0, 1.0);
+                act[h] = a;
+                hidden_score += a * w2[h];
+            }
+            let out = linear_score + b2 + hidden_score;
+            let prob = sigmoid(out / temperature);
+            let g = learning_rate * (prob - sample.target);
+
+            for &(index, sign) in &sample.linear {
+                linear[index] = (linear[index] - g * sign).clamp(-10_000.0, 10_000.0);
+            }
+
+            let hidden_gain = g * HIDDEN_LR_GAIN;
+            let mut d_acc = [0.0f64; HIDDEN];
+            for h in 0..HIDDEN {
+                // ReLU derivative, clipped to the quantized activation range.
+                d_acc[h] = if acc[h] > 0.0 && acc[h] < 1.0 {
+                    hidden_gain * w2[h]
+                } else {
+                    0.0
+                };
+                b1[h] = (b1[h] - d_acc[h]).clamp(-W1_CLAMP, W1_CLAMP);
+            }
+            for &feature in &sample.hidden {
+                let base = feature * HIDDEN;
+                for h in 0..HIDDEN {
+                    if d_acc[h] != 0.0 {
+                        w1[base + h] = (w1[base + h] - d_acc[h]).clamp(-W1_CLAMP, W1_CLAMP);
+                    }
+                }
+            }
+            for h in 0..HIDDEN {
+                w2[h] = (w2[h] - g * act[h]).clamp(-W2_CLAMP, W2_CLAMP);
+            }
+            b2 = (b2 - g).clamp(-B2_CLAMP, B2_CLAMP);
         }
     }
 
-    let quantized: Vec<i32> = weights.iter().map(|w| w.round() as i32).collect();
-    Evaluator::from_weights(&quantized).expect("weight count matches evaluator")
+    let mut linear_q = [0i32; FEATURES];
+    for (slot, value) in linear_q.iter_mut().zip(linear.iter()) {
+        *slot = value.round().clamp(-100_000.0, 100_000.0) as i32;
+    }
+    let mut w1_q = Vec::with_capacity(NNUE_INPUTS * HIDDEN);
+    for value in &w1 {
+        w1_q.push(
+            (value * W1_SCALE as f64)
+                .round()
+                .clamp(i16::MIN as f64, i16::MAX as f64) as i16,
+        );
+    }
+    let b1_q: Vec<i32> = b1
+        .iter()
+        .map(|value| (value * W1_SCALE as f64).round() as i32)
+        .collect();
+    let mut w2_q = Vec::with_capacity(HIDDEN);
+    for value in &w2 {
+        w2_q.push(
+            (value * W2_SCALE as f64)
+                .round()
+                .clamp(i16::MIN as f64, i16::MAX as f64) as i16,
+        );
+    }
+    let b2_q = b2.round() as i32;
+    // Sanity: the quantization range must map onto the inference activation clamp.
+    debug_assert_eq!(ACT_MAX, 128);
+    Evaluator::from_parts(&linear_q, w1_q, b1_q, w2_q, b2_q)
+        .expect("weight dimensions match evaluator")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use lume_core::{Board, PieceKind};
-    use lume_engine::{Evaluator, FEATURES};
+    use lume_engine::Evaluator;
 
     #[test]
     fn trainer_raises_queen_weight_from_synthetic_outcomes() {
         let up_queen = Board::from_fen("4k3/8/8/8/8/8/8/3QK3 w - - 0 1").unwrap();
         let down_queen = Board::from_fen("3qk3/8/8/8/8/8/8/4K3 w - - 0 1").unwrap();
         let samples = vec![
-            Sample::from_board(&up_queen, RESULT_WHITE_WIN),
-            Sample::from_board(&down_queen, RESULT_BLACK_WIN),
+            Sample::from_board(&up_queen, crate::data::RESULT_WHITE_WIN),
+            Sample::from_board(&down_queen, crate::data::RESULT_BLACK_WIN),
         ];
         let zero = Evaluator::from_weights(&vec![0; FEATURES]).unwrap();
         let config = TrainConfig {
@@ -89,7 +192,7 @@ mod tests {
             temperature: 400.0,
             seed: 7,
         };
-        let trained = train_linear(&samples, &zero, &config);
+        let trained = train_nnue(&samples, &zero, &config);
         let queen_d1 = PieceKind::Queen as usize * 64 + 3;
         assert!(
             trained.weights()[queen_d1] > 0,
@@ -97,5 +200,23 @@ mod tests {
             trained.weights()[queen_d1]
         );
         assert!(trained.evaluate(&up_queen) > 0);
+    }
+
+    #[test]
+    fn trainer_updates_hidden_weights() {
+        let up_queen = Board::from_fen("4k3/8/8/8/8/8/8/3QK3 w - - 0 1").unwrap();
+        let samples = vec![Sample::from_board(
+            &up_queen,
+            crate::data::RESULT_WHITE_WIN,
+        )];
+        let start = Evaluator::handcrafted();
+        let config = TrainConfig {
+            epochs: 30,
+            learning_rate: 2.0,
+            temperature: 400.0,
+            seed: 3,
+        };
+        let trained = train_nnue(&samples, &start, &config);
+        assert_ne!(trained.w1(), start.w1());
     }
 }
