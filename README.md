@@ -19,10 +19,12 @@ scratch, with evaluation weights that evolve through gated self-play.
   `setoption name PolicyFile value <policy.bin>`.
 - `crates/lab` (`lume-lab`): `perft`, Rust-native `match` runner, and a
   self-play evolution loop:
-  1. self-play games with randomized openings (parallel threads); each searched
-     position yields an outcome sample plus a teacher best-move policy label,
-  2. sparse logistic-regression training for NNUE + softmax distillation of the
-     teacher moves into the move-ordering policy, with replay buffers,
+  1. self-play games with randomized openings (parallel threads) plus a small
+     per-mille chance of a weaker exploration move; each searched position
+     yields an outcome + search-score sample and a teacher best-move policy label,
+  2. sparse logistic-regression training for NNUE on blended WDL outcome and
+     dense search-score targets, plus softmax distillation of teacher moves into
+     the move-ordering policy, both with replay buffers,
   3. paired-color gate of the full candidate (NNUE + policy) against the current
      champion, then an anchor check,
   4. resumable `state.txt`, versioned weights (`weights/gen-NNNN.bin`) and
@@ -53,7 +55,11 @@ cargo build --workspace --release
 
 # Evolution loop (resumable; rerun the same command to continue from state.txt)
 ./target/release/lume-lab evolve --dir runs/demo --generations 3 --games 24 \
-  --depth 4 --opening-plies 4 --max-plies 160 --threads 4 --seed 1
+  --depth 4 --opening-plies 4 --max-plies 160 --threads 4 --explore 30 --seed 1
+
+# Same training through GitHub Actions (artifact = runs/train + train.log)
+gh workflow run train.yml --repo prada101010/lume \
+  -f generations=2 -f games=32 -f depth=4 -f max_plies=160 -f threads=4 -f seed=1
 
 # UCI engine, with trained weights and policy
 printf 'uci\nsetoption name EvalFile value runs/demo/weights/gen-0000.bin\nsetoption name PolicyFile value runs/demo/policy/gen-0000.bin\nisready\nposition startpos\ngo depth 3\n' | ./target/release/lume
@@ -71,5 +77,25 @@ the anchor gate; the engine never learns online during play.
 3. Phase 3: small quantized king-relative NNUE trained in Rust, same loop
    (`LUMEW002` weights files, `LUMED002` training data).
 4. Phase 4 (current): search-as-teacher policy distillation and learned
-   move-ordering policy (`LUMEP001`, `LUMPD001` teacher data). Optional GPU
-   backend is still out of scope (CPU-only training/search for now).
+   move-ordering policy (`LUMEP001`, `LUMPD001` teacher data), dense search-score
+   training targets, exploration moves, and manual training workflow
+   (`train.yml`). Optional GPU backend is still out of scope (CPU-only
+   training/search for now).
+
+## Putting trained weights in the repo
+
+`runs/` is ignored by git; training artifacts live there and are uploaded as the
+`lume-run` artifact. To publish a champion generation, copy only its weight and
+policy files into the tracked `weights/` and `policy/` directories (about 1.6 MB
+total), then commit them:
+
+```sh
+gh run download <run-id> --repo prada101010/lume -n lume-run -D /tmp/opencode/lume-run
+cat /tmp/opencode/lume-run/runs/train/state.txt   # see champion_file + policy_file
+mkdir -p weights policy
+cp /tmp/opencode/lume-run/runs/train/weights/gen-000N.bin weights/lume.bin
+cp /tmp/opencode/lume-run/runs/train/policy/gen-000N.bin policy/lume.bin
+git add weights/lume.bin policy/lume.bin
+git commit -m "feat: add trained Lume generation N weights and policy"
+git push
+```

@@ -170,6 +170,7 @@ fn command_evolve(args: &[String]) -> Result<(), String> {
     let max_plies = parse_flag::<usize>(args, "--max-plies")?.unwrap_or(160);
     let limits = parse_limits(args, 4)?;
     let replay = parse_flag::<usize>(args, "--replay")?.unwrap_or(2);
+    let explore = parse_flag::<usize>(args, "--explore")?.unwrap_or(30);
     let epochs = parse_flag::<usize>(args, "--epochs")?.unwrap_or(4);
     let lr = parse_flag::<f64>(args, "--lr")?.unwrap_or(1.0);
     let temp = parse_flag::<f64>(args, "--temp")?.unwrap_or(400.0);
@@ -198,6 +199,9 @@ fn command_evolve(args: &[String]) -> Result<(), String> {
     }
     if epochs == 0 {
         return Err("--epochs must be positive".to_string());
+    }
+    if explore > 1000 {
+        return Err("--explore is per-mille and cannot exceed 1000".to_string());
     }
     if !(lr > 0.0) || !lr.is_finite() {
         return Err("--lr must be a positive finite number".to_string());
@@ -235,6 +239,7 @@ fn command_evolve(args: &[String]) -> Result<(), String> {
         max_plies,
         limits,
         replay,
+        explore_permille: explore,
         train,
         gate,
         init,
@@ -250,7 +255,8 @@ fn print_usage() {
     println!("                  [--opening-plies K] [--seed S] [--max-plies M]");
     println!("  lume-lab evolve [--dir PATH] [--generations A] [--games G] [--threads T]");
     println!("                  [--depth D | --movetime MS | --nodes N] [--opening-plies K]");
-    println!("                  [--max-plies M] [--replay R] [--epochs E] [--lr L] [--temp T]");
+    println!("                  [--max-plies M] [--replay R] [--explore PERMILLE]");
+    println!("                  [--epochs E] [--lr L] [--temp T]");
     println!("                  [--min-pairs P] [--max-pairs P] [--anchor-pairs P]");
     println!("                  [--z Z] [--anchor-z Z] [--init WEIGHTS.bin] [--seed S]");
 }

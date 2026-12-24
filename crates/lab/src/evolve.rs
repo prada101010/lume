@@ -23,6 +23,8 @@ pub struct SelfPlayConfig {
     pub limits: SearchLimits,
     pub seed: u64,
     pub threads: usize,
+    /// Per-mille chance of a weaker first move (exploration); 0 disables.
+    pub explore_permille: usize,
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -73,11 +75,24 @@ fn result_code(status: GameStatus) -> u8 {
     }
 }
 
+fn weaker_limits(limits: &SearchLimits) -> SearchLimits {
+    let mut weaker = limits.clone();
+    if let Some(depth) = weaker.depth {
+        weaker.depth = Some(depth.saturating_sub(1).max(1));
+    } else if let Some(ms) = weaker.movetime {
+        weaker.movetime = Some((ms / 2).max(1));
+    } else if let Some(nodes) = weaker.nodes {
+        weaker.nodes = Some((nodes / 3).max(1));
+    }
+    weaker
+}
+
 fn play_selfplay_game(
     searcher: &mut Searcher,
     limits: &SearchLimits,
     opening_plies: usize,
     max_plies: usize,
+    explore_permille: usize,
     seed: u64,
 ) -> (Vec<Sample>, Vec<PolicySample>, GameStats) {
     let mut rng = Rng::new(seed);
@@ -85,19 +100,30 @@ fn play_selfplay_game(
     let mut position = Position::startpos();
     apply_opening(&mut position, &opening);
     let mut plies = opening.len();
-    let mut boards: Vec<Board> = Vec::new();
+    let mut boards: Vec<(Board, i16)> = Vec::new();
     let mut policy_samples: Vec<PolicySample> = Vec::new();
 
     while plies < max_plies && position.status() == GameStatus::Ongoing {
-        let result = searcher.search_local(&position, limits, |_| {});
+        let explore = explore_permille > 0 && rng.below(1000) < explore_permille;
+        let result = if explore {
+            let weaker = weaker_limits(limits);
+            searcher.search_local(&position, &weaker, |_| {})
+        } else {
+            searcher.search_local(&position, limits, |_| {})
+        };
         if result.best_move == Move::NONE {
             break;
         }
-        boards.push(position.board.clone());
-        policy_samples.push(PolicySample {
-            fen: position.board.to_fen(),
-            mv: result.best_move,
-        });
+        boards.push((
+            position.board.clone(),
+            result.score.clamp(-30_000, 30_000) as i16,
+        ));
+        if !explore {
+            policy_samples.push(PolicySample {
+                fen: position.board.to_fen(),
+                mv: result.best_move,
+            });
+        }
         position.apply(result.best_move);
         plies += 1;
     }
@@ -105,7 +131,7 @@ fn play_selfplay_game(
     let result = result_code(position.status());
     let samples = boards
         .iter()
-        .map(|board| Sample::from_board(board, result))
+        .map(|(board, score)| Sample::from_board_with_score(board, result, *score as i32))
         .collect();
     let mut stats = GameStats::default();
     match result {
@@ -159,6 +185,7 @@ pub fn generate_selfplay(
                         &cfg.limits,
                         cfg.opening_plies,
                         cfg.max_plies,
+                        cfg.explore_permille,
                         seed,
                     );
                     samples.append(&mut game_samples);
@@ -406,6 +433,7 @@ pub struct EvolveConfig {
     pub max_plies: usize,
     pub limits: SearchLimits,
     pub replay: usize,
+    pub explore_permille: usize,
     pub train: TrainConfig,
     pub gate: GateConfig,
     pub init: Option<PathBuf>,
@@ -589,6 +617,7 @@ fn learn_from_evolve(config: &EvolveConfig) -> Result<(), String> {
             limits: config.limits.clone(),
             seed: attempt_seed ^ 0x5345_4C46_504C_4159,
             threads,
+            explore_permille: config.explore_permille,
         };
         let (new_samples, new_policy_samples, stats) =
             generate_selfplay(&champion, &champion_policy, &selfplay_cfg);
@@ -663,12 +692,13 @@ fn learn_from_evolve(config: &EvolveConfig) -> Result<(), String> {
         let lines = vec![
             format!("attempt {attempt}"),
             format!(
-                "selfplay: games={} samples={} white_wins={} black_wins={} draws={} ({})",
+                "selfplay: games={} samples={} white_wins={} black_wins={} draws={} explore_permille={} ({})",
                 config.games,
                 new_count,
                 stats.white_wins,
                 stats.black_wins,
                 stats.draws,
+                config.explore_permille,
                 limits_text(&config.limits)
             ),
             format!(

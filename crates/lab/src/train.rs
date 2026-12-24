@@ -288,7 +288,7 @@ mod tests {
         )];
         let start = Evaluator::handcrafted();
         let config = TrainConfig {
-            epochs: 30,
+            epochs: 80,
             learning_rate: 2.0,
             temperature: 400.0,
             seed: 3,

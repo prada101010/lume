@@ -24,6 +24,33 @@ on:
       seed:
         description: "Random seed"
         default: "1"
+      explore:
+        description: "Exploration per-mille for weaker self-play moves"
+        default: "30"
+      replay:
+        description: "Previous attempts kept in replay buffer"
+        default: "2"
+      epochs:
+        description: "Training epochs"
+        default: "4"
+      lr:
+        description: "Learning rate"
+        default: "1"
+      temp:
+        description: "Evaluation target temperature (centipawns)"
+        default: "400"
+      min_pairs:
+        description: "Minimum gate pairs before early accept"
+        default: "4"
+      max_pairs:
+        description: "Maximum gate pairs"
+        default: "24"
+      anchor_pairs:
+        description: "Anchor gate pairs"
+        default: "4"
+      z:
+        description: "Champion gate z threshold"
+        default: "1.64"
       init:
         description: "Optional existing weights file to seed a fresh run"
         default: ""
@@ -47,11 +74,23 @@ jobs:
           MAX_PLIES: ${{ inputs.max_plies }}
           THREADS: ${{ inputs.threads }}
           SEED: ${{ inputs.seed }}
+          EXPLORE: ${{ inputs.explore }}
+          REPLAY: ${{ inputs.replay }}
+          EPOCHS: ${{ inputs.epochs }}
+          LR: ${{ inputs.lr }}
+          TEMP: ${{ inputs.temp }}
+          MIN_PAIRS: ${{ inputs.min_pairs }}
+          MAX_PAIRS: ${{ inputs.max_pairs }}
+          ANCHOR_PAIRS: ${{ inputs.anchor_pairs }}
+          Z: ${{ inputs.z }}
           INIT: ${{ inputs.init }}
         run: |
           ARGS=(--dir runs/train --generations "$GEN" --games "$GAMES" --depth "$DEPTH"
                 --opening-plies "$OPENING_PLIES" --max-plies "$MAX_PLIES"
-                --threads "$THREADS" --seed "$SEED")
+                --threads "$THREADS" --seed "$SEED" --explore "$EXPLORE"
+                --replay "$REPLAY" --epochs "$EPOCHS" --lr "$LR" --temp "$TEMP"
+                --min-pairs "$MIN_PAIRS" --max-pairs "$MAX_PAIRS"
+                --anchor-pairs "$ANCHOR_PAIRS" --z "$Z")
           if [ -n "$INIT" ]; then
             ARGS+=(--init "$INIT")
           fi

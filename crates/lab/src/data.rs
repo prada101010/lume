@@ -10,7 +10,7 @@ pub const RESULT_BLACK_WIN: u8 = 0;
 pub const RESULT_DRAW: u8 = 1;
 pub const RESULT_WHITE_WIN: u8 = 2;
 
-const DATA_MAGIC: &[u8; 8] = b"LUMED002";
+const DATA_MAGIC: &[u8; 8] = b"LUMED003";
 const POLICY_MAGIC: &[u8; 8] = b"LUMPD001";
 const MAX_FEN_LEN: usize = 256;
 const SIGN_BIT: u16 = 0x8000;
@@ -25,6 +25,8 @@ pub struct Sample {
     pub result: u8,
     /// 0 = white to move, 1 = black to move.
     pub turn: u8,
+    /// Side-to-move search score in centipawns (0 when unavailable).
+    pub score: i16,
 }
 
 #[inline]
@@ -39,11 +41,16 @@ pub fn feature_is_black(feature: u16) -> bool {
 
 impl Sample {
     pub fn from_board(board: &Board, result: u8) -> Sample {
+        Self::from_board_with_score(board, result, 0)
+    }
+
+    pub fn from_board_with_score(board: &Board, result: u8, score: i32) -> Sample {
         let mut sample = Sample {
             count: 0,
             features: [0; MAX_FEATURES],
             result,
             turn: if board.turn == Color::White { 0 } else { 1 },
+            score: score.clamp(-30_000, 30_000) as i16,
         };
         for (sq, slot) in board.squares.iter().enumerate() {
             let Some(piece) = slot else { continue };
@@ -104,7 +111,11 @@ impl Sample {
             RESULT_WHITE_WIN => 1.0,
             _ => 0.5,
         };
-        let target = if stm_black { 1.0 - target_white } else { target_white };
+        let outcome_target = if stm_black { 1.0 - target_white } else { target_white };
+        // Search score is already side-to-move POV; blend it as a dense
+        // auxiliary target so drawn games still carry evaluation signal.
+        let auxiliary = 1.0 / (1.0 + (-(self.score as f64) / 200.0).exp());
+        let target = 0.75 * outcome_target + 0.25 * auxiliary;
         (linear, hidden, target)
     }
 
@@ -116,6 +127,7 @@ impl Sample {
         }
         out.push(self.result);
         out.push(self.turn);
+        out.extend_from_slice(&self.score.to_le_bytes());
     }
 
     fn decode_at(bytes: &[u8], offset: usize) -> Option<(Sample, usize)> {
@@ -126,14 +138,16 @@ impl Sample {
         let end = offset + 1 + count * 2;
         let result = *bytes.get(end)?;
         let turn = *bytes.get(end + 1)?;
-        if result > RESULT_WHITE_WIN || turn > 1 {
+        if result > RESULT_WHITE_WIN || turn > 1 || end + 4 > bytes.len() {
             return None;
         }
+        let score = i16::from_le_bytes([bytes[end + 2], bytes[end + 3]]);
         let mut sample = Sample {
             count: count as u8,
             features: [0; MAX_FEATURES],
             result,
             turn,
+            score,
         };
         for (i, slot) in sample.features.iter_mut().take(count).enumerate() {
             let start = offset + 1 + i * 2;
@@ -143,12 +157,12 @@ impl Sample {
             }
             *slot = raw;
         }
-        Some((sample, end + 2))
+        Some((sample, end + 4))
     }
 }
 
 pub fn write_samples(path: &Path, samples: &[Sample]) -> io::Result<()> {
-    let mut bytes = Vec::with_capacity(12 + samples.len() * 67);
+    let mut bytes = Vec::with_capacity(12 + samples.len() * 69);
     bytes.extend_from_slice(DATA_MAGIC);
     bytes.extend_from_slice(&(samples.len() as u32).to_le_bytes());
     for sample in samples {
@@ -174,9 +188,9 @@ pub fn read_samples(path: &Path) -> io::Result<Vec<Sample>> {
         return Err(invalid("bad data magic"));
     }
     let count = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
-    // Every record is at least 3 bytes (piece count + result + turn), so this
+    // Every record is at least 5 bytes (count + result + turn + score), so this
     // rejects absurd counts before allocating.
-    if count > (bytes.len() - 12) / 3 {
+    if count > (bytes.len() - 12) / 5 {
         return Err(invalid("sample count exceeds file size"));
     }
     let mut samples = Vec::with_capacity(count);
@@ -289,7 +303,7 @@ mod tests {
         let board = Board::startpos();
         let samples = vec![
             Sample::from_board(&board, RESULT_DRAW),
-            Sample::from_board(&board, RESULT_WHITE_WIN),
+            Sample::from_board_with_score(&board, RESULT_WHITE_WIN, 123),
         ];
         let path = std::env::temp_dir().join(format!("lume-data-{}.bin", std::process::id()));
         write_samples(&path, &samples).unwrap();
@@ -299,6 +313,7 @@ mod tests {
             assert_eq!(original.count, 32);
             assert_eq!(original.result, decoded.result);
             assert_eq!(original.turn, decoded.turn);
+            assert_eq!(original.score, decoded.score);
             assert_eq!(
                 &original.features[..32],
                 &decoded.features[..32]
