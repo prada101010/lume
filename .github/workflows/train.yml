@@ -1,0 +1,68 @@
+name: Train
+
+on:
+  workflow_dispatch:
+    inputs:
+      generations:
+        description: "Evolve attempts (promoted generations) to run"
+        default: "1"
+      games:
+        description: "Self-play games per attempt"
+        default: "16"
+      depth:
+        description: "Search depth per move"
+        default: "3"
+      opening_plies:
+        description: "Random opening plies"
+        default: "4"
+      max_plies:
+        description: "Maximum plies per game"
+        default: "120"
+      threads:
+        description: "Self-play worker threads"
+        default: "2"
+      seed:
+        description: "Random seed"
+        default: "1"
+      init:
+        description: "Optional existing weights file to seed a fresh run"
+        default: ""
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release
+        run: cargo build --workspace --release
+      - name: Run evolution
+        env:
+          GEN: ${{ inputs.generations }}
+          GAMES: ${{ inputs.games }}
+          DEPTH: ${{ inputs.depth }}
+          OPENING_PLIES: ${{ inputs.opening_plies }}
+          MAX_PLIES: ${{ inputs.max_plies }}
+          THREADS: ${{ inputs.threads }}
+          SEED: ${{ inputs.seed }}
+          INIT: ${{ inputs.init }}
+        run: |
+          ARGS=(--dir runs/train --generations "$GEN" --games "$GAMES" --depth "$DEPTH"
+                --opening-plies "$OPENING_PLIES" --max-plies "$MAX_PLIES"
+                --threads "$THREADS" --seed "$SEED")
+          if [ -n "$INIT" ]; then
+            ARGS+=(--init "$INIT")
+          fi
+          ./target/release/lume-lab evolve "${ARGS[@]}" | tee train.log
+      - name: Show champion state
+        run: cat runs/train/state.txt
+      - name: Upload trained run
+        uses: actions/upload-artifact@v4
+        with:
+          name: lume-run
+          path: |
+            runs/train
+            train.log
+          retention-days: 30
