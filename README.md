@@ -92,14 +92,15 @@ the anchor gate; the engine never learns online during play.
 
 ## Browser extension
 
-`extension/` is a standalone Chrome/Chromium MV3 popup that runs the embedded
-weights through `lume.wasm` (`wasm32-unknown-unknown`); the built `lume.wasm` is
-tracked there. Load `extension/` via “Load unpacked” in `chrome://extensions`
-(enable Developer mode). To rebuild the WASM:
+`extension/` is a Chrome/Chromium MV3 extension. The popup analyzes a pasted
+FEN locally; on `chess.com` the content script reads the visible board, runs
+the embedded Lume WASM engine (`lume_search`), and overlays a green best-move
+arrow (click the Lume panel to toggle it). Load `extension/` via “Load unpacked”
+in `chrome://extensions` (enable Developer mode). The built `lume.wasm` is
+tracked there. To rebuild the WASM:
 `cargo build -p lume-wasm --target wasm32-unknown-unknown --release` and copy
 `target/wasm32-unknown-unknown/release/lume_wasm.wasm` to `extension/lume.wasm`.
-CI also uploads the ready-to-load `lume-web-extension` artifact. It only
-analyzes a pasted FEN; it does not connect to Chess.com or any live game.
+CI also uploads the ready-to-load `lume-web-extension` artifact.
 
 ## Putting trained weights in the repo
 

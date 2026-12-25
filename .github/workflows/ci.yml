@@ -113,7 +113,7 @@ jobs:
       - name: Package web extension
         run: |
           mkdir -p extension-dist
-          cp extension/manifest.json extension/popup.html extension/popup.js extension-dist/
+          cp extension/manifest.json extension/popup.html extension/popup.js extension/content.js extension-dist/
           cp target/wasm32-unknown-unknown/release/lume_wasm.wasm extension-dist/lume.wasm
       - name: Upload web extension
         uses: actions/upload-artifact@v4
