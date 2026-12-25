@@ -3,6 +3,22 @@ const fenEl = document.getElementById('fen');
 const depthEl = document.getElementById('depth');
 const outEl = document.getElementById('out');
 const goEl = document.getElementById('go');
+const DEFAULT_DEPTH = 4;
+const MIN_DEPTH = 1;
+const MAX_DEPTH = 8;
+
+function clampDepth(value) {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return DEFAULT_DEPTH;
+  return Math.min(MAX_DEPTH, Math.max(MIN_DEPTH, n));
+}
+
+function saveDepth() {
+  const depth = clampDepth(depthEl.value);
+  depthEl.value = String(depth);
+  chrome.storage.local.set({ arrowDepth: depth });
+  return depth;
+}
 
 function decode(bytes) {
   return new TextDecoder().decode(bytes);
@@ -31,7 +47,8 @@ function analyze() {
   const fen = new TextEncoder().encode(fenEl.value.trim());
   const inputPtr = wasm.lume_input_ptr();
   new Uint8Array(wasm.memory.buffer, inputPtr, fen.length).set(fen);
-  const outLen = wasm.lume_search(fen.length, Number(depthEl.value) || 4);
+  const searchDepth = saveDepth();
+  const outLen = wasm.lume_search(fen.length, searchDepth);
   const ptr = wasm.lume_output_ptr();
   const text = decode(new Uint8Array(wasm.memory.buffer, ptr, outLen || wasm.lume_output_len()));
   const parts = text.split('|');
@@ -48,6 +65,10 @@ function analyze() {
 }
 
 goEl.addEventListener('click', analyze);
+depthEl.addEventListener('change', saveDepth);
+chrome.storage.local.get({ arrowDepth: DEFAULT_DEPTH }, (items) => {
+  depthEl.value = String(clampDepth(items.arrowDepth));
+});
 loadWasm().catch((err) => {
   outEl.textContent = 'WASM load error: ' + err;
 });

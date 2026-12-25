@@ -1,6 +1,9 @@
 (() => {
-  const DEPTH = 4;
+  const DEFAULT_DEPTH = 4;
+  const MIN_DEPTH = 1;
+  const MAX_DEPTH = 8;
   const NS = 'http://www.w3.org/2000/svg';
+  let depth = DEFAULT_DEPTH;
   let wasm = null;
   let enabled = true;
   let lastFen = '';
@@ -8,6 +11,24 @@
   let arrowGroup = null;
   let panel = null;
   let panelText = null;
+
+  function clampDepth(value) {
+    const n = Math.round(Number(value));
+    if (!Number.isFinite(n)) return DEFAULT_DEPTH;
+    return Math.min(MAX_DEPTH, Math.max(MIN_DEPTH, n));
+  }
+
+  function loadDepth() {
+    return new Promise((resolve) => {
+      try {
+        chrome.storage.local.get({ arrowDepth: DEFAULT_DEPTH }, (items) => {
+          resolve(clampDepth(items.arrowDepth));
+        });
+      } catch (_) {
+        resolve(DEFAULT_DEPTH);
+      }
+    });
+  }
 
   function getVisibleBoard() {
     const boards = Array.from(document.querySelectorAll('wc-chess-board, chess-board, #board, .board'));
@@ -212,7 +233,7 @@
     const bytes = new TextEncoder().encode(fen);
     const inputPtr = wasm.lume_input_ptr();
     new Uint8Array(wasm.memory.buffer, inputPtr, bytes.length).set(bytes);
-    const outLen = wasm.lume_search(bytes.length, DEPTH);
+    const outLen = wasm.lume_search(bytes.length, depth);
     const outPtr = wasm.lume_output_ptr();
     return new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, outPtr, outLen));
   }
@@ -252,6 +273,18 @@
 
   async function init() {
     setPanel('Lume loading...');
+    depth = await loadDepth();
+    if (chrome.storage && chrome.storage.onChanged) {
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== 'local' || !changes.arrowDepth) return;
+        depth = clampDepth(changes.arrowDepth.newValue);
+        lastFen = '';
+        lastResult = null;
+        clearArrow();
+        setPanel();
+        tick();
+      });
+    }
     try {
       const response = await fetch(chrome.runtime.getURL('lume.wasm'));
       const bytes = await response.arrayBuffer();

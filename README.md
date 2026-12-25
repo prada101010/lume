@@ -103,7 +103,9 @@ the anchor gate; the engine never learns online during play.
 `extension/` is a Chrome/Chromium MV3 extension. The popup analyzes a pasted
 FEN locally; on `chess.com` the content script reads the visible board, runs
 the embedded Lume WASM engine (`lume_search`), and overlays a green best-move
-arrow (click the Lume panel to toggle it). Load `extension/` via “Load unpacked”
+arrow (click the Lume panel to toggle it). The popup Depth setting (1–8) is saved
+in extension storage and applies to both the FEN analyzer and the board arrow.
+Load `extension/` via “Load unpacked”
 in `chrome://extensions` (enable Developer mode). The built `lume.wasm` is
 tracked there. To rebuild the WASM:
 `cargo build -p lume-wasm --target wasm32-unknown-unknown --release` and copy
