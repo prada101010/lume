@@ -807,11 +807,13 @@ fn learn_from_evolve(config: &EvolveConfig) -> Result<(), String> {
                 limits_text(&config.limits)
             ),
             format!(
-                "training: samples={} (replay={replay_count}, new={new_count}) epochs={} lr={} temp={}",
+                "training: samples={} (replay={replay_count}, new={new_count}) epochs={} lr={} temp={} score_weight={} batch={}",
                 all_samples.len(),
                 train_cfg.epochs,
                 train_cfg.learning_rate,
-                train_cfg.temperature
+                train_cfg.temperature,
+                train_cfg.score_weight,
+                train_cfg.batch_size
             ),
             format!(
                 "policy: samples={} (replay={policy_replay_count}, new={new_policy_count}) epochs={} lr={}",

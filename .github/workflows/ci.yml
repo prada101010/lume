@@ -46,7 +46,7 @@ jobs:
       - name: Evolve smoke test (fresh + resume)
         run: |
           rm -rf runs/ci-smoke
-          FLAGS="--dir runs/ci-smoke --generations 1 --games 8 --depth 3 --opening-plies 4 --max-plies 80 --min-pairs 2 --max-pairs 2 --anchor-pairs 1 --z 0.5 --epochs 2 --threads 2 --seed 7"
+          FLAGS="--dir runs/ci-smoke --generations 1 --games 8 --depth 3 --opening-plies 4 --max-plies 80 --min-pairs 2 --max-pairs 2 --anchor-pairs 1 --z 0.5 --epochs 2 --score-weight 0.5 --batch 2 --threads 2 --seed 7"
           ./target/release/lume-lab evolve $FLAGS
           ./target/release/lume-lab evolve $FLAGS
           test -f runs/ci-smoke/weights/gen-0000.bin
@@ -66,6 +66,10 @@ jobs:
           test -f runs/ci-pgn/out/policy/pgn.bin
           test -f runs/ci-pgn/out/data/pgn.bin
           test -f runs/ci-pgn/out/data/policy-pgn.bin
+          ./target/release/lume-lab train-pgn --pgn runs/ci-pgn/sample.pgn --dir runs/ci-pgn/out-labeled --epochs 1 --lr 1 --score-weight 0.5 --batch 2 --label-depth 1 --max-positions 4 --threads 2 --seed 1
+          test -f runs/ci-pgn/out-labeled/weights/pgn.bin
+          test -f runs/ci-pgn/out-labeled/policy/pgn.bin
+          test -f runs/ci-pgn/out-labeled/data/pgn.bin
       - name: UCI smoke test
         run: |
           { printf 'uci\nisready\nposition startpos moves e2e4 e7e5\ngo depth 3\n'; sleep 2; printf 'quit\n'; } | ./target/release/lume > uci.out

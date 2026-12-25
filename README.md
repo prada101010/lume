@@ -27,8 +27,10 @@ scratch, with evaluation weights that evolve through gated self-play.
      each searched position yields an outcome + search-score sample and a
      teacher best-move policy label,
   2. sparse logistic-regression training for NNUE on blended WDL outcome and
-     dense search-score targets, plus softmax distillation of teacher moves into
-     the move-ordering policy, both with replay buffers,
+     dense search-score targets (`--score-weight`, unlabeled samples use outcome
+     only), mini-batch gradient accumulation (`--batch`), plus softmax
+     distillation of teacher moves into the move-ordering policy, both with
+     replay buffers,
   3. paired-color gate of the full candidate (NNUE + policy) against the current
      champion, then an anchor check,
   4. resumable `state.txt`, versioned weights (`weights/gen-NNNN.bin`) and
@@ -77,7 +79,12 @@ gh workflow run train.yml --repo prada101010/lume \
 
 # Train NNUE + policy from GM games (PGN file or directory of .pgn files)
 ./target/release/lume-lab train-pgn --pgn gm.pgn --dir runs/gm --epochs 4 \
-  --lr 1 --temp 400 --seed 1 --init weights/lume.bin --init-policy policy/lume.bin
+  --lr 1 --temp 400 --score-weight 0.5 --batch 32 --seed 1 \
+  --init weights/lume.bin --init-policy policy/lume.bin
+
+# Search-label PGN positions (score + teacher best move) before training
+./target/release/lume-lab train-pgn --pgn gm.pgn --dir runs/gm-labeled \
+  --label-depth 4 --max-positions 100000 --threads 0 --score-weight 0.5 --batch 32
 
 # Use the PGN result through UCI before embedding it in the repo
 printf 'uci\nsetoption name EvalFile value runs/gm/weights/pgn.bin\nsetoption name PolicyFile value runs/gm/policy/pgn.bin\nisready\nposition startpos\ngo depth 4\n' | ./target/release/lume
@@ -102,9 +109,13 @@ the anchor gate; the engine never learns online during play.
    (`LUMEW002` weights files, `LUMED002` training data).
 4. Phase 4 (current): search-as-teacher policy distillation and learned
    move-ordering policy (`LUMEP001`, `LUMPD001` teacher data), dense search-score
-   training targets, exploration moves, and manual training workflow
-   (`train.yml`). Optional GPU backend is still out of scope (CPU-only
-   training/search for now).
+   training targets with configurable outcome/score blend, mini-batch gradient
+   accumulation, search labeling for PGN data, exploration moves, and manual
+   training workflow (`train.yml`). Optional GPU backend is still out of scope
+   (CPU-only training/search for now).
+5. Phase 5 (next): larger NNUE (more hidden units / HalfKP-style features with an
+   incremental accumulator), streaming training over much larger search-labeled
+   self-play datasets, and stronger gated promotion runs.
 
 ## Browser extension
 

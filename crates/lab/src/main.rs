@@ -15,7 +15,7 @@ use lume_engine::{Evaluator, GameStatus, Policy, Position, SearchLimits, Searche
 use arena::{run_arena, ArenaConfig};
 use data::{write_policy_samples, write_samples};
 use evolve::{run_evolve, EvolveConfig, GateConfig};
-use pgn::read_pgn_path;
+use pgn::{label_with_search, read_pgn_path};
 use rng::Rng;
 use train::{train_nnue, train_policy, TrainConfig};
 
@@ -223,6 +223,8 @@ fn command_evolve(args: &[String]) -> Result<(), String> {
     let epochs = parse_flag::<usize>(args, "--epochs")?.unwrap_or(4);
     let lr = parse_flag::<f64>(args, "--lr")?.unwrap_or(1.0);
     let temp = parse_flag::<f64>(args, "--temp")?.unwrap_or(400.0);
+    let score_weight = parse_flag::<f64>(args, "--score-weight")?.unwrap_or(0.5);
+    let batch = parse_flag::<usize>(args, "--batch")?.unwrap_or(1);
     let seed = parse_flag::<u64>(args, "--seed")?.unwrap_or(1);
     let min_pairs = parse_flag::<usize>(args, "--min-pairs")?.unwrap_or(4);
     let max_pairs = parse_flag::<usize>(args, "--max-pairs")?.unwrap_or(24);
@@ -259,6 +261,12 @@ fn command_evolve(args: &[String]) -> Result<(), String> {
     if !(temp > 0.0) || !temp.is_finite() {
         return Err("--temp must be a positive finite number".to_string());
     }
+    if !(0.0..=1.0).contains(&score_weight) || !score_weight.is_finite() {
+        return Err("--score-weight must be between 0 and 1".to_string());
+    }
+    if batch == 0 {
+        return Err("--batch must be positive".to_string());
+    }
     if z_accept <= 0.0 || z_anchor <= 0.0 {
         return Err("--z and --anchor-z must be positive".to_string());
     }
@@ -278,6 +286,8 @@ fn command_evolve(args: &[String]) -> Result<(), String> {
         epochs,
         learning_rate: lr,
         temperature: temp,
+        score_weight,
+        batch_size: batch,
         seed,
     };
     let config = EvolveConfig {
@@ -306,6 +316,12 @@ fn command_train_pgn(args: &[String]) -> Result<(), String> {
     let epochs = parse_flag::<usize>(args, "--epochs")?.unwrap_or(4);
     let lr = parse_flag::<f64>(args, "--lr")?.unwrap_or(1.0);
     let temp = parse_flag::<f64>(args, "--temp")?.unwrap_or(400.0);
+    let score_weight = parse_flag::<f64>(args, "--score-weight")?.unwrap_or(0.5);
+    let batch = parse_flag::<usize>(args, "--batch")?.unwrap_or(1);
+    let label_depth = parse_flag::<u8>(args, "--label-depth")?.unwrap_or(0);
+    let label_movetime = parse_flag::<u64>(args, "--label-movetime")?;
+    let max_positions = parse_flag::<usize>(args, "--max-positions")?.unwrap_or(0);
+    let threads = parse_flag::<usize>(args, "--threads")?.unwrap_or(0);
     let seed = parse_flag::<u64>(args, "--seed")?.unwrap_or(1);
     if epochs == 0 {
         return Err("--epochs must be positive".to_string());
@@ -316,6 +332,25 @@ fn command_train_pgn(args: &[String]) -> Result<(), String> {
     if !(temp > 0.0) || !temp.is_finite() {
         return Err("--temp must be a positive finite number".to_string());
     }
+    if !(0.0..=1.0).contains(&score_weight) || !score_weight.is_finite() {
+        return Err("--score-weight must be between 0 and 1".to_string());
+    }
+    if batch == 0 {
+        return Err("--batch must be positive".to_string());
+    }
+    if label_depth > 64 {
+        return Err("--label-depth must be at most 64".to_string());
+    }
+    if label_movetime == Some(0) {
+        return Err("--label-movetime must be positive".to_string());
+    }
+    let label_limits = if let Some(ms) = label_movetime {
+        Some(SearchLimits::from_movetime(ms))
+    } else if label_depth > 0 {
+        Some(SearchLimits::from_depth(label_depth))
+    } else {
+        None
+    };
     let start_eval = match flag_value(args, "--init") {
         Some(path) => Evaluator::load(Path::new(&path))
             .map_err(|err| format!("load init weights {path}: {err}"))?,
@@ -326,11 +361,13 @@ fn command_train_pgn(args: &[String]) -> Result<(), String> {
             .map_err(|err| format!("load init policy {path}: {err}"))?,
         None => Policy::embedded(),
     };
-    let data = read_pgn_path(Path::new(&pgn_path))?;
+    let mut data = read_pgn_path(Path::new(&pgn_path))?;
     let config = TrainConfig {
         epochs,
         learning_rate: lr,
         temperature: temp,
+        score_weight,
+        batch_size: batch,
         seed,
     };
     println!(
@@ -341,6 +378,27 @@ fn command_train_pgn(args: &[String]) -> Result<(), String> {
         data.samples.len(),
         data.policy_samples.len()
     );
+    if let Some(limits) = &label_limits {
+        let labeled = label_with_search(
+            &mut data,
+            &start_eval,
+            &start_policy,
+            limits,
+            max_positions,
+            threads,
+        );
+        println!(
+            "[pgn] search-labeled {labeled} positions ({}), score_weight={score_weight}",
+            if let Some(ms) = limits.movetime {
+                format!("movetime {ms}ms")
+            } else {
+                format!("depth {}", limits.depth.unwrap_or(1))
+            }
+        );
+        if labeled == 0 {
+            return Err("search labeling produced no positions".to_string());
+        }
+    }
     let evaluator = train_nnue(&data.samples, &start_eval, &config);
     let policy = train_policy(&data.policy_samples, &start_policy, &config);
     let weights_path = dir.join("weights/pgn.bin");
@@ -376,13 +434,15 @@ fn print_usage() {
     println!("                  (--threads 0 uses all CPU cores; rerun same --dir to resume)");
     println!("                  [--depth D | --movetime MS | --nodes N] [--opening-plies K]");
     println!("                  [--max-plies M] [--replay R] [--explore PERMILLE]");
-    println!("                  [--epochs E] [--lr L] [--temp T]");
+    println!("                  [--epochs E] [--lr L] [--temp T] [--score-weight W] [--batch B]");
     println!("                  [--min-pairs P] [--max-pairs P] [--anchor-pairs P]");
     println!("                  [--z Z] [--anchor-z Z] [--seed S]");
     println!("                  [--init WEIGHTS.bin] [--init-policy POLICY.bin]");
     println!("                  rerun with the same --dir to resume from state.txt");
     println!("  lume-lab train-pgn --pgn FILE_OR_DIR --dir PATH [--epochs E] [--lr L]");
-    println!("                  [--temp T] [--seed S] [--init W.bin] [--init-policy P.bin]");
+    println!("                  [--temp T] [--score-weight W] [--batch B] [--seed S]");
+    println!("                  [--label-depth D | --label-movetime MS] [--max-positions N]");
+    println!("                  [--threads T] [--init W.bin] [--init-policy P.bin]");
 }
 
 fn main() {

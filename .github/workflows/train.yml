@@ -39,6 +39,12 @@ on:
       temp:
         description: "Evaluation target temperature (centipawns)"
         default: "400"
+      score_weight:
+        description: "Blend of search-score target vs game outcome (0..1)"
+        default: "0.5"
+      batch:
+        description: "Mini-batch size for NNUE gradient accumulation"
+        default: "1"
       min_pairs:
         description: "Minimum gate pairs before early accept"
         default: "4"
@@ -82,6 +88,8 @@ jobs:
           EPOCHS: ${{ inputs.epochs }}
           LR: ${{ inputs.lr }}
           TEMP: ${{ inputs.temp }}
+          SCORE_WEIGHT: ${{ inputs.score_weight }}
+          BATCH: ${{ inputs.batch }}
           MIN_PAIRS: ${{ inputs.min_pairs }}
           MAX_PAIRS: ${{ inputs.max_pairs }}
           ANCHOR_PAIRS: ${{ inputs.anchor_pairs }}
@@ -93,6 +101,7 @@ jobs:
                 --opening-plies "$OPENING_PLIES" --max-plies "$MAX_PLIES"
                 --threads "$THREADS" --seed "$SEED" --explore "$EXPLORE"
                 --replay "$REPLAY" --epochs "$EPOCHS" --lr "$LR" --temp "$TEMP"
+                --score-weight "$SCORE_WEIGHT" --batch "$BATCH"
                 --min-pairs "$MIN_PAIRS" --max-pairs "$MAX_PAIRS"
                 --anchor-pairs "$ANCHOR_PAIRS" --z "$Z")
           if [ -n "$INIT" ]; then

@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use lume_core::{Board, Move};
+use lume_engine::{Evaluator, Policy, Position, SearchLimits, Searcher};
 
 use crate::data::{
     PolicySample, Sample, RESULT_BLACK_WIN, RESULT_DRAW, RESULT_WHITE_WIN,
@@ -164,6 +165,77 @@ pub fn parse_pgn_text(text: &str, data: &mut PgnData) {
     }
 }
 
+/// Replace outcome-only labels with search scores and teacher best moves.
+/// Searches up to `max_positions` positions (0 = all) across `threads`
+/// workers (0 = all cores). Returns the number of labeled positions.
+pub fn label_with_search(
+    data: &mut PgnData,
+    evaluator: &Evaluator,
+    policy: &Policy,
+    limits: &SearchLimits,
+    max_positions: usize,
+    threads: usize,
+) -> usize {
+    let total = data.samples.len().min(data.policy_samples.len());
+    let limit = if max_positions == 0 {
+        total
+    } else {
+        max_positions.min(total)
+    };
+    if limit == 0 {
+        return 0;
+    }
+    let workers = if threads == 0 {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+    } else {
+        threads
+    }
+    .max(1)
+    .min(limit);
+    let chunk_size = limit.div_ceil(workers);
+    let samples = &mut data.samples[..limit];
+    let policy_samples = &mut data.policy_samples[..limit];
+    let mut labeled = 0usize;
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for (sample_chunk, policy_chunk) in samples
+            .chunks_mut(chunk_size)
+            .zip(policy_samples.chunks_mut(chunk_size))
+        {
+            let eval = evaluator.clone();
+            let pol = policy.clone();
+            let limits = limits.clone();
+            handles.push(scope.spawn(move || {
+                let mut searcher = Searcher::new();
+                searcher.set_evaluator(eval);
+                searcher.set_policy(pol);
+                let mut count = 0usize;
+                for (sample, policy_sample) in
+                    sample_chunk.iter_mut().zip(policy_chunk.iter_mut())
+                {
+                    let Ok(position) = Position::from_fen(&policy_sample.fen) else {
+                        continue;
+                    };
+                    let result = searcher.search_local(&position, &limits, |_| {});
+                    if result.best_move == Move::NONE {
+                        continue;
+                    }
+                    sample.score = result.score.clamp(-30_000, 30_000) as i16;
+                    policy_sample.mv = result.best_move;
+                    count += 1;
+                }
+                count
+            }));
+        }
+        for handle in handles {
+            labeled += handle.join().expect("label worker panicked");
+        }
+    });
+    labeled
+}
+
 pub fn read_pgn_path(path: &Path) -> Result<PgnData, String> {
     let mut files: Vec<PathBuf> = Vec::new();
     if path.is_dir() {
@@ -205,6 +277,22 @@ mod tests {
         assert_eq!(data.moves, 6);
         assert_eq!(data.samples.len(), 6);
         assert_eq!(data.policy_samples.len(), 6);
+    }
+
+    #[test]
+    fn labels_positions_with_search_score_and_move() {
+        let pgn = "[Result \"1-0\"]\n\n1. e4 e5 1-0\n";
+        let mut data = PgnData::default();
+        parse_pgn_text(pgn, &mut data);
+        let evaluator = Evaluator::handcrafted();
+        let policy = Policy::zero();
+        let limits = SearchLimits::from_depth(1);
+        let labeled = label_with_search(&mut data, &evaluator, &policy, &limits, 0, 1);
+        assert_eq!(labeled, 2);
+        for policy_sample in &data.policy_samples {
+            let board = Board::from_fen(&policy_sample.fen).unwrap();
+            assert!(board.legal_moves().contains(&policy_sample.mv));
+        }
     }
 
     #[test]

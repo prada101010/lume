@@ -71,6 +71,17 @@ impl Sample {
     /// Convert the white-oriented sample into side-to-move POV training data:
     /// returns linear skip features `(index, sign)` and hidden input indices.
     pub fn stm_features(&self) -> (Vec<(usize, f64)>, Vec<usize>, f64) {
+        self.stm_features_with_score_weight(0.5)
+    }
+
+    /// Like `stm_features`, but blends the dense search-score target with the
+    /// game outcome using `score_weight` (0 = outcome only, 1 = score only).
+    /// Samples without a search score (score == 0, e.g. raw PGN) use the
+    /// outcome target alone instead of being pulled toward a draw.
+    pub fn stm_features_with_score_weight(
+        &self,
+        score_weight: f64,
+    ) -> (Vec<(usize, f64)>, Vec<usize>, f64) {
         let stm_black = self.turn == 1;
         let count = (self.count as usize).min(MAX_FEATURES);
 
@@ -114,8 +125,13 @@ impl Sample {
         let outcome_target = if stm_black { 1.0 - target_white } else { target_white };
         // Search score is already side-to-move POV; blend it as a dense
         // auxiliary target so drawn games still carry evaluation signal.
-        let auxiliary = 1.0 / (1.0 + (-(self.score as f64) / 200.0).exp());
-        let target = 0.75 * outcome_target + 0.25 * auxiliary;
+        let target = if self.score == 0 {
+            outcome_target
+        } else {
+            let weight = score_weight.clamp(0.0, 1.0);
+            let auxiliary = 1.0 / (1.0 + (-(self.score as f64) / 200.0).exp());
+            (1.0 - weight) * outcome_target + weight * auxiliary
+        };
         (linear, hidden, target)
     }
 
@@ -296,6 +312,26 @@ mod tests {
         assert_eq!(loaded[0].fen, samples[0].fen);
         assert_eq!(loaded[0].mv, mv);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn unlabeled_sample_uses_outcome_only() {
+        let board = Board::startpos();
+        let sample = Sample::from_board(&board, RESULT_WHITE_WIN);
+        let (_, _, target) = sample.stm_features_with_score_weight(0.5);
+        assert!((target - 1.0).abs() < 1e-12, "target {target}");
+    }
+
+    #[test]
+    fn search_score_blends_with_outcome() {
+        let board = Board::startpos();
+        let sample = Sample::from_board_with_score(&board, RESULT_WHITE_WIN, 400);
+        let (_, _, outcome_only) = sample.stm_features_with_score_weight(0.0);
+        let (_, _, score_only) = sample.stm_features_with_score_weight(1.0);
+        let (_, _, blended) = sample.stm_features_with_score_weight(0.5);
+        assert!((outcome_only - 1.0).abs() < 1e-12);
+        assert!(score_only < 1.0 && score_only > 0.8);
+        assert!((blended - (outcome_only + score_only) / 2.0).abs() < 1e-12);
     }
 
     #[test]
