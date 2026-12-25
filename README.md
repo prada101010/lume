@@ -107,7 +107,9 @@ arrow (click the Lume panel to toggle it). The popup Depth setting (1–8) is sa
 in extension storage and applies to both the FEN analyzer and the board arrow.
 Load `extension/` via “Load unpacked”
 in `chrome://extensions` (enable Developer mode). The built `lume.wasm` is
-tracked there. To rebuild the WASM:
+tracked there; its WASM embeds the GM-trained candidate weights
+(`extension/gm-weights.bin`, `extension/gm-policy.bin`) while the CLI engine
+defaults stay on `weights/lume.bin` and `policy/lume.bin`. To rebuild the WASM:
 `cargo build -p lume-wasm --target wasm32-unknown-unknown --release` and copy
 `target/wasm32-unknown-unknown/release/lume_wasm.wasm` to `extension/lume.wasm`.
 CI also uploads the ready-to-load `lume-web-extension` artifact.
