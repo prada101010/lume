@@ -54,6 +54,16 @@ jobs:
           test -f runs/ci-smoke/logs/attempt-0002.txt
           grep -q '^attempt=2$' runs/ci-smoke/state.txt
           grep -q '^policy_file=policy/' runs/ci-smoke/state.txt
+      - name: PGN training smoke test
+        run: |
+          rm -rf runs/ci-pgn
+          mkdir -p runs/ci-pgn
+          printf '[Result "1-0"]\n\n1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 1-0\n' > runs/ci-pgn/sample.pgn
+          ./target/release/lume-lab train-pgn --pgn runs/ci-pgn/sample.pgn --dir runs/ci-pgn/out --epochs 1 --lr 1 --seed 1
+          test -f runs/ci-pgn/out/weights/pgn.bin
+          test -f runs/ci-pgn/out/policy/pgn.bin
+          test -f runs/ci-pgn/out/data/pgn.bin
+          test -f runs/ci-pgn/out/data/policy-pgn.bin
       - name: UCI smoke test
         run: |
           { printf 'uci\nisready\nposition startpos moves e2e4 e7e5\ngo depth 3\n'; sleep 2; printf 'quit\n'; } | ./target/release/lume > uci.out

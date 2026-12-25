@@ -1,18 +1,21 @@
 mod data;
 mod evolve;
+mod pgn;
 mod rng;
 mod train;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Instant;
 
 use lume_core::{perft, Board, Color, Move};
-use lume_engine::{GameStatus, Position, SearchLimits, Searcher};
+use lume_engine::{Evaluator, GameStatus, Policy, Position, SearchLimits, Searcher};
 
+use data::{write_policy_samples, write_samples};
 use evolve::{run_evolve, EvolveConfig, GateConfig};
+use pgn::read_pgn_path;
 use rng::Rng;
-use train::TrainConfig;
+use train::{train_nnue, train_policy, TrainConfig};
 
 fn flag_value(args: &[String], flag: &str) -> Option<String> {
     args.iter()
@@ -250,6 +253,71 @@ fn command_evolve(args: &[String]) -> Result<(), String> {
     run_evolve(&config)
 }
 
+fn command_train_pgn(args: &[String]) -> Result<(), String> {
+    let pgn_path = flag_value(args, "--pgn")
+        .ok_or_else(|| "train-pgn requires --pgn FILE_OR_DIR".to_string())?;
+    let dir = PathBuf::from(flag_value(args, "--dir").unwrap_or_else(|| "runs/gm".to_string()));
+    let epochs = parse_flag::<usize>(args, "--epochs")?.unwrap_or(4);
+    let lr = parse_flag::<f64>(args, "--lr")?.unwrap_or(1.0);
+    let temp = parse_flag::<f64>(args, "--temp")?.unwrap_or(400.0);
+    let seed = parse_flag::<u64>(args, "--seed")?.unwrap_or(1);
+    if epochs == 0 {
+        return Err("--epochs must be positive".to_string());
+    }
+    if !(lr > 0.0) || !lr.is_finite() {
+        return Err("--lr must be a positive finite number".to_string());
+    }
+    if !(temp > 0.0) || !temp.is_finite() {
+        return Err("--temp must be a positive finite number".to_string());
+    }
+    let start_eval = match flag_value(args, "--init") {
+        Some(path) => Evaluator::load(Path::new(&path))
+            .map_err(|err| format!("load init weights {path}: {err}"))?,
+        None => Evaluator::embedded(),
+    };
+    let start_policy = match flag_value(args, "--init-policy") {
+        Some(path) => Policy::load(Path::new(&path))
+            .map_err(|err| format!("load init policy {path}: {err}"))?,
+        None => Policy::embedded(),
+    };
+    let data = read_pgn_path(Path::new(&pgn_path))?;
+    let config = TrainConfig {
+        epochs,
+        learning_rate: lr,
+        temperature: temp,
+        seed,
+    };
+    println!(
+        "[pgn] games={} moves={} skipped={} samples={} policy_samples={}",
+        data.games,
+        data.moves,
+        data.skipped_games,
+        data.samples.len(),
+        data.policy_samples.len()
+    );
+    let evaluator = train_nnue(&data.samples, &start_eval, &config);
+    let policy = train_policy(&data.policy_samples, &start_policy, &config);
+    let weights_path = dir.join("weights/pgn.bin");
+    let policy_path = dir.join("policy/pgn.bin");
+    evaluator
+        .save(&weights_path)
+        .map_err(|err| format!("save pgn weights {}: {err}", weights_path.display()))?;
+    policy
+        .save(&policy_path)
+        .map_err(|err| format!("save pgn policy {}: {err}", policy_path.display()))?;
+    write_samples(&dir.join("data/pgn.bin"), &data.samples)
+        .map_err(|err| format!("save pgn data: {err}"))?;
+    write_policy_samples(&dir.join("data/policy-pgn.bin"), &data.policy_samples)
+        .map_err(|err| format!("save pgn policy data: {err}"))?;
+    println!(
+        "[pgn] saved {} and {} (data in {})",
+        weights_path.display(),
+        policy_path.display(),
+        dir.join("data").display()
+    );
+    Ok(())
+}
+
 fn print_usage() {
     println!("Lume lab");
     println!("  lume-lab perft [--depth N] [--fen \"FEN\"]");
@@ -264,6 +332,8 @@ fn print_usage() {
     println!("                  [--z Z] [--anchor-z Z] [--seed S]");
     println!("                  [--init WEIGHTS.bin] [--init-policy POLICY.bin]");
     println!("                  rerun with the same --dir to resume from state.txt");
+    println!("  lume-lab train-pgn --pgn FILE_OR_DIR --dir PATH [--epochs E] [--lr L]");
+    println!("                  [--temp T] [--seed S] [--init W.bin] [--init-policy P.bin]");
 }
 
 fn main() {
@@ -276,6 +346,7 @@ fn main() {
         "perft" => command_perft(&args[1..]),
         "match" => command_match(&args[1..]),
         "evolve" => command_evolve(&args[1..]),
+        "train-pgn" => command_train_pgn(&args[1..]),
         "-h" | "--help" | "help" => {
             print_usage();
             Ok(())

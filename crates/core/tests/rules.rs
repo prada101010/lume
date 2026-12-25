@@ -97,6 +97,31 @@ fn promosi_menghasilkan_empat_pilihan() {
 }
 
 #[test]
+fn san_parser_menangani_gerakan_biasa_rok_dan_promosi() {
+    let mut board = Board::startpos();
+    for (san, uci) in [
+        ("e4", "e2e4"),
+        ("e5", "e7e5"),
+        ("Nf3", "g1f3"),
+        ("Nc6", "b8c6"),
+        ("Bb5", "f1b5"),
+        ("a6", "a7a6"),
+    ] {
+        let expected = board.parse_uci_move(uci).unwrap();
+        assert_eq!(board.parse_san_move(san), Some(expected), "{san}");
+        board.make_move(expected);
+    }
+    let mut castle = Board::from_fen("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1").unwrap();
+    assert_eq!(castle.parse_san_move("O-O").map(|m| m.to_uci()), Some("e1g1".to_string()));
+    assert_eq!(castle.parse_san_move("O-O-O").map(|m| m.to_uci()), Some("e1c1".to_string()));
+    let promo = Board::from_fen("8/P7/8/8/8/8/8/K6k w - - 0 1").unwrap();
+    assert_eq!(promo.parse_san_move("a8=Q+").map(|m| m.to_uci()), Some("a7a8q".to_string()));
+    assert_eq!(promo.parse_san_move("a8=N").map(|m| m.to_uci()), Some("a7a8n".to_string()));
+    let capture = Board::from_fen("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1").unwrap();
+    assert_eq!(capture.parse_san_move("exd5").map(|m| m.to_uci()), Some("e4d5".to_string()));
+}
+
+#[test]
 fn posisi_tidak_cukup_material() {
     assert!(Board::from_fen("8/8/8/8/8/8/8/K6k w - - 0 1").unwrap().is_insufficient_material());
     assert!(Board::from_fen("8/8/8/8/8/8/8/KB5k w - - 0 1").unwrap().is_insufficient_material());

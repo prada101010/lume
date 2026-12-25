@@ -44,20 +44,28 @@ impl GameStats {
     }
 }
 
-fn random_opening(rng: &mut Rng, plies: usize) -> (Vec<Move>, &'static str) {
-    let mut moves = Vec::with_capacity(plies);
-    if plies == 0 {
+fn random_opening(rng: &mut Rng, min_plies: usize, max_plies: usize) -> (Vec<Move>, &'static str) {
+    let mut moves = Vec::new();
+    if min_plies == 0 || max_plies == 0 {
         return (moves, "none");
     }
     let line = &OPENINGS[rng.below(OPENINGS.len())];
     let book = parse_line(line).expect("opening book line is legal");
+    let cap = book.len().min(max_plies);
+    let low = min_plies.min(cap);
+    let take = if cap > low {
+        low + rng.below(cap - low + 1)
+    } else {
+        low
+    };
     let mut board = Board::startpos();
-    for &mv in book.iter().take(plies) {
+    for &mv in book.iter().take(take) {
         board.make_move(mv);
         moves.push(mv);
     }
     let from_book_len = moves.len();
-    while moves.len() < plies {
+    let target = min_plies.min(max_plies);
+    while moves.len() < target {
         let legal = board.legal_moves();
         if legal.is_empty() {
             break;
@@ -134,7 +142,11 @@ fn play_selfplay_game(
     total_games: usize,
 ) -> (Vec<Sample>, Vec<PolicySample>, GameStats) {
     let mut rng = Rng::new(seed);
-    let (opening, opening_name) = random_opening(&mut rng, opening_plies.min(max_plies));
+    let (opening, opening_name) = random_opening(
+        &mut rng,
+        opening_plies.min(max_plies),
+        max_plies,
+    );
     let mut position = Position::startpos();
     apply_opening(&mut position, &opening);
     let mut plies = opening.len();
@@ -392,7 +404,14 @@ pub fn run_gate(
     let max_pairs = config.max_pairs.max(1);
     let mut opening_rng = Rng::new(config.seed ^ 0x4F50_454E_494E_4753);
     let openings: Vec<Vec<Move>> = (0..max_pairs)
-        .map(|_| random_opening(&mut opening_rng, config.opening_plies).0)
+        .map(|_| {
+            random_opening(
+                &mut opening_rng,
+                config.opening_plies.min(config.max_plies),
+                config.max_plies,
+            )
+            .0
+        })
         .collect();
 
     let mut champion_stats = PairedStats::default();
@@ -861,4 +880,27 @@ fn learn_from_evolve(config: &EvolveConfig) -> Result<(), String> {
 
 pub fn run_evolve(config: &EvolveConfig) -> Result<(), String> {
     learn_from_evolve(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn random_openings_are_legal_and_varied() {
+        let mut rng = Rng::new(12345);
+        let mut names = HashSet::new();
+        for _ in 0..200 {
+            let (moves, name) = random_opening(&mut rng, 4, 160);
+            assert!((4..=160).contains(&moves.len()));
+            names.insert(name);
+            let mut board = Board::startpos();
+            for mv in moves {
+                assert!(board.legal_moves().contains(&mv));
+                board.make_move(mv);
+            }
+        }
+        assert!(names.len() >= 10, "expected varied openings, got {names:?}");
+    }
 }

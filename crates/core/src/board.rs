@@ -327,6 +327,110 @@ impl Board {
             .find(|mv| mv.to_uci() == wanted)
     }
 
+    /// Find the legal move matching standard algebraic notation (PGN SAN).
+    pub fn parse_san_move(&self, text: &str) -> Option<Move> {
+        let mut san = text
+            .trim()
+            .trim_end_matches(|c| matches!(c, '+' | '#' | '!' | '?'))
+            .to_string();
+        if san.is_empty() {
+            return None;
+        }
+        let legal = self.legal_moves();
+        let is_king_move = |mv: &Move| {
+            self.squares[mv.from_sq()]
+                .map(|piece| piece.color == self.turn && piece.kind == PieceKind::King)
+                .unwrap_or(false)
+        };
+        if san.eq_ignore_ascii_case("O-O") || san == "0-0" {
+            return legal.into_iter().find(|mv| {
+                is_king_move(mv)
+                    && (mv.from_sq() % 8).abs_diff(mv.to_sq() % 8) == 2
+                    && mv.to_sq() % 8 == 6
+            });
+        }
+        if san.eq_ignore_ascii_case("O-O-O") || san == "0-0-0" {
+            return legal.into_iter().find(|mv| {
+                is_king_move(mv)
+                    && (mv.from_sq() % 8).abs_diff(mv.to_sq() % 8) == 2
+                    && mv.to_sq() % 8 == 2
+            });
+        }
+
+        let mut promotion = None;
+        if let Some(eq) = san.find('=') {
+            let promo_char = san[eq + 1..].chars().next()?;
+            promotion = PieceKind::from_char(promo_char);
+            if promotion == Some(PieceKind::Pawn) || promotion == Some(PieceKind::King) {
+                return None;
+            }
+            san.truncate(eq);
+        } else if san.len() >= 2 {
+            let last = san.chars().last()?;
+            let prev = san.chars().nth(san.chars().count() - 2)?;
+            if matches!(last, 'Q' | 'R' | 'B' | 'N') && prev.is_ascii_digit() {
+                promotion = PieceKind::from_char(last);
+                san.pop();
+            }
+        }
+        if san.len() < 2 {
+            return None;
+        }
+        let bytes = san.as_bytes();
+        let file_char = bytes[bytes.len() - 2] as char;
+        let rank_char = bytes[bytes.len() - 1] as char;
+        if !('a'..='h').contains(&file_char) || !('1'..='8').contains(&rank_char) {
+            return None;
+        }
+        let to_file = file_char as usize - 'a' as usize;
+        let to_rank = rank_char as usize - '1' as usize;
+        let to_sq = to_rank * 8 + to_file;
+        let prefix = &san[..san.len() - 2];
+        let (kind, disambiguation) = if prefix.is_empty() {
+            (PieceKind::Pawn, "")
+        } else if let Some(kind) = prefix.chars().next().and_then(PieceKind::from_char) {
+            if prefix.chars().next().unwrap().is_ascii_uppercase() {
+                (kind, &prefix[1..])
+            } else {
+                (PieceKind::Pawn, prefix)
+            }
+        } else {
+            (PieceKind::Pawn, prefix)
+        };
+        let mut from_file = None;
+        let mut from_rank = None;
+        for c in disambiguation.chars() {
+            if ('a'..='h').contains(&c) {
+                from_file = Some(c as usize - 'a' as usize);
+            } else if ('1'..='8').contains(&c) {
+                from_rank = Some(c as usize - '1' as usize);
+            }
+        }
+        legal.into_iter().find(|mv| {
+            let Some(piece) = self.squares[mv.from_sq()] else {
+                return false;
+            };
+            if piece.color != self.turn
+                || piece.kind != kind
+                || mv.to_sq() != to_sq
+                || mv.promotion() != promotion
+            {
+                return false;
+            }
+            if let Some(file) = from_file {
+                if mv.from_sq() % 8 != file {
+                    return false;
+                }
+            }
+            if let Some(rank) = from_rank {
+                if mv.from_sq() / 8 != rank {
+                    return false;
+                }
+            }
+            true
+        })
+    }
+
     fn captured_square(us: Color, to: usize, is_ep: bool) -> usize {
         if is_ep {
             if us == Color::White {

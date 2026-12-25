@@ -18,11 +18,12 @@ scratch, with evaluation weights that evolve through gated self-play.
   policy by default (`<embedded>`), knows a built-in book of named openings, and
   still supports `setoption name EvalFile value <weights.bin>` and
   `setoption name PolicyFile value <policy.bin>` overrides.
-- `crates/lab` (`lume-lab`): `perft`, Rust-native `match` runner, and a
-  self-play evolution loop:
-  1. self-play games with named opening-book starts (randomized lines) plus a
-     small per-mille chance of a weaker exploration move; each searched position
-     yields an outcome + search-score sample and a teacher best-move policy label,
+- `crates/lab` (`lume-lab`): `perft`, Rust-native `match` runner, GM PGN
+  trainer (`train-pgn`), and a self-play evolution loop:
+  1. self-play games with named opening-book starts (39 lines, randomized line
+     and book depth) plus a small per-mille chance of a weaker exploration move;
+     each searched position yields an outcome + search-score sample and a
+     teacher best-move policy label,
   2. sparse logistic-regression training for NNUE on blended WDL outcome and
      dense search-score targets, plus softmax distillation of teacher moves into
      the move-ordering policy, both with replay buffers,
@@ -65,6 +66,13 @@ cargo build --workspace --release
 # Same training through GitHub Actions (artifact = runs/train + train.log)
 gh workflow run train.yml --repo prada101010/lume \
   -f generations=2 -f games=32 -f depth=4 -f max_plies=160 -f threads=4 -f seed=1
+
+# Train NNUE + policy from GM games (PGN file or directory of .pgn files)
+./target/release/lume-lab train-pgn --pgn gm.pgn --dir runs/gm --epochs 4 \
+  --lr 1 --temp 400 --seed 1 --init weights/lume.bin --init-policy policy/lume.bin
+
+# Use the PGN result through UCI before embedding it in the repo
+printf 'uci\nsetoption name EvalFile value runs/gm/weights/pgn.bin\nsetoption name PolicyFile value runs/gm/policy/pgn.bin\nisready\nposition startpos\ngo depth 4\n' | ./target/release/lume
 
 # UCI engine (uses embedded trained weights and policy by default)
 printf 'uci\nisready\nposition startpos\ngo depth 3\n' | ./target/release/lume
