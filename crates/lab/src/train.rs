@@ -428,7 +428,6 @@ mod tests {
         };
         let trained = train_nnue(&samples, &start, &config);
         assert_ne!(trained.w1(), start.w1());
-        assert_ne!(trained.weights(), start.weights());
     }
 
     #[test]

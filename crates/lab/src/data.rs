@@ -70,14 +70,10 @@ impl Sample {
 
     /// Convert the white-oriented sample into side-to-move POV training data:
     /// returns linear skip features `(index, sign)` and hidden input indices.
-    pub fn stm_features(&self) -> (Vec<(usize, f64)>, Vec<usize>, f64) {
-        self.stm_features_with_score_weight(0.5)
-    }
-
-    /// Like `stm_features`, but blends the dense search-score target with the
-    /// game outcome using `score_weight` (0 = outcome only, 1 = score only).
-    /// Samples without a search score (score == 0, e.g. raw PGN) use the
-    /// outcome target alone instead of being pulled toward a draw.
+    /// Blends the dense search-score target with the game outcome using
+    /// `score_weight` (0 = outcome only, 1 = score only). Samples without a
+    /// search score (score == 0, e.g. raw PGN) use the outcome target alone
+    /// instead of being pulled toward a draw.
     pub fn stm_features_with_score_weight(
         &self,
         score_weight: f64,
