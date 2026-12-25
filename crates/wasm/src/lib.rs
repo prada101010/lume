@@ -5,9 +5,6 @@ use lume_engine::{Evaluator, Policy, Position, SearchLimits, Searcher};
 
 const MAX_INPUT: usize = 256;
 const MAX_OUTPUT: usize = 512;
-// Extension WASM uses the GM-trained candidate; the CLI engine keeps weights/lume.bin.
-const GM_WEIGHTS: &[u8] = include_bytes!("../../../extension/gm-weights.bin");
-const GM_POLICY: &[u8] = include_bytes!("../../../extension/gm-policy.bin");
 
 // JS writes a FEN into the input buffer, calls lume_search, then reads the
 // pipe-separated output buffer.
@@ -52,8 +49,8 @@ pub extern "C" fn lume_search(fen_len: usize, depth: u32) -> usize {
         }
     };
     let mut searcher = Searcher::new();
-    searcher.set_evaluator(Evaluator::from_bytes(GM_WEIGHTS).expect("extension GM weights are valid"));
-    searcher.set_policy(Policy::from_bytes(GM_POLICY).expect("extension GM policy is valid"));
+    searcher.set_evaluator(Evaluator::embedded());
+    searcher.set_policy(Policy::embedded());
     let limits = SearchLimits::from_depth(depth.clamp(1, 8) as u8);
     let result = searcher.search_local(&position, &limits, |_| {});
     let text = if result.best_move == Move::NONE {
