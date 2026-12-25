@@ -20,6 +20,7 @@ pub const W2_SCALE: f32 = 32.0;
 pub const ACT_MAX: i32 = 128;
 
 const WEIGHTS_MAGIC: &[u8; 8] = b"LUMEW002";
+const EMBEDDED_WEIGHTS: &[u8] = include_bytes!("../../../weights/lume.bin");
 
 const PAWN_PST: [i32; 64] = [
     0, 0, 0, 0, 0, 0, 0, 0,
@@ -155,6 +156,11 @@ impl Evaluator {
             w2,
             b2: 0,
         }
+    }
+
+    /// Trained weights tracked in the repository, used by the UCI engine by default.
+    pub fn embedded() -> Evaluator {
+        Self::from_bytes(EMBEDDED_WEIGHTS).expect("embedded evaluation weights are valid")
     }
 
     /// Linear-only evaluator with zero hidden weights (useful for tests).
@@ -308,6 +314,10 @@ impl Evaluator {
 
     pub fn load(path: &Path) -> io::Result<Evaluator> {
         let bytes = fs::read(path)?;
+        Self::from_bytes(&bytes)
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> io::Result<Evaluator> {
         let invalid = |message: &str| io::Error::new(io::ErrorKind::InvalidData, message.to_string());
         if bytes.len() < 8 || &bytes[0..8] != WEIGHTS_MAGIC {
             return Err(invalid("bad weights magic"));

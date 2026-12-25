@@ -73,9 +73,16 @@ fn print_info(info: &SearchInfo) {
     send_line(&line);
 }
 
+fn default_searcher() -> Searcher {
+    let mut searcher = Searcher::new();
+    searcher.set_evaluator(Evaluator::embedded());
+    searcher.set_policy(Policy::embedded());
+    searcher
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn worker_loop(rx: Receiver<Command>) {
-    let mut searcher = Searcher::new();
+    let mut searcher = default_searcher();
     let mut position = Position::startpos();
     while let Ok(command) = rx.recv() {
         match command {
@@ -193,7 +200,9 @@ fn stop_search(current: &mut Option<Arc<AtomicBool>>) {
 }
 
 fn load_evaluator(value: &str) -> Result<Evaluator, String> {
-    if value.is_empty() || value == "handcrafted" || value == "<internal>" {
+    if value.is_empty() || value == "<embedded>" || value.eq_ignore_ascii_case("embedded") {
+        Ok(Evaluator::embedded())
+    } else if value == "handcrafted" || value == "<internal>" {
         Ok(Evaluator::handcrafted())
     } else {
         Evaluator::load(Path::new(value)).map_err(|err| err.to_string())
@@ -201,7 +210,9 @@ fn load_evaluator(value: &str) -> Result<Evaluator, String> {
 }
 
 fn load_policy(value: &str) -> Result<Policy, String> {
-    if value.is_empty() || value == "zero" || value == "<internal>" {
+    if value.is_empty() || value == "<embedded>" || value.eq_ignore_ascii_case("embedded") {
+        Ok(Policy::embedded())
+    } else if value == "zero" || value == "<internal>" {
         Ok(Policy::zero())
     } else {
         Policy::load(Path::new(value)).map_err(|err| err.to_string())
@@ -291,8 +302,8 @@ fn main() {
             "uci" => {
                 send_line(&format!("id name {ENGINE_NAME}"));
                 send_line(&format!("id author {AUTHOR}"));
-                send_line("option name EvalFile type string default handcrafted");
-                send_line("option name PolicyFile type string default <internal>");
+                send_line("option name EvalFile type string default <embedded>");
+                send_line("option name PolicyFile type string default <embedded>");
                 send_line("uciok");
             }
             "isready" => send_line("readyok"),
@@ -333,7 +344,7 @@ fn main() {
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
-    let mut searcher = Searcher::new();
+    let mut searcher = default_searcher();
     let mut position = Position::startpos();
     let stdin = io::stdin();
     for line in stdin.lock().lines() {
@@ -346,8 +357,8 @@ fn main() {
             "uci" => {
                 send_line(&format!("id name {ENGINE_NAME}"));
                 send_line(&format!("id author {AUTHOR}"));
-                send_line("option name EvalFile type string default handcrafted");
-                send_line("option name PolicyFile type string default <internal>");
+                send_line("option name EvalFile type string default <embedded>");
+                send_line("option name PolicyFile type string default <embedded>");
                 send_line("uciok");
             }
             "isready" => send_line("readyok"),

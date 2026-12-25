@@ -14,9 +14,10 @@ scratch, with evaluation weights that evolve through gated self-play.
   16 hidden units over 49152 sparse `king x piece-slot x square` inputs,
   quantized `i16`/`i32` inference), and a learned linear move-ordering policy
   (`LUMEP001`, 780 weights over piece/from/to/capture/promotion features) used in
-  quiet-move ordering. UCI binary `lume` supports
+  quiet-move ordering. UCI binary `lume` uses the tracked trained weights and
+  policy by default (`<embedded>`), and still supports
   `setoption name EvalFile value <weights.bin>` and
-  `setoption name PolicyFile value <policy.bin>`.
+  `setoption name PolicyFile value <policy.bin>` overrides.
 - `crates/lab` (`lume-lab`): `perft`, Rust-native `match` runner, and a
   self-play evolution loop:
   1. self-play games with randomized openings (parallel threads) plus a small
@@ -61,8 +62,11 @@ cargo build --workspace --release
 gh workflow run train.yml --repo prada101010/lume \
   -f generations=2 -f games=32 -f depth=4 -f max_plies=160 -f threads=4 -f seed=1
 
-# UCI engine, with trained weights and policy
-printf 'uci\nsetoption name EvalFile value runs/demo/weights/gen-0000.bin\nsetoption name PolicyFile value runs/demo/policy/gen-0000.bin\nisready\nposition startpos\ngo depth 3\n' | ./target/release/lume
+# UCI engine (uses embedded trained weights and policy by default)
+printf 'uci\nisready\nposition startpos\ngo depth 3\n' | ./target/release/lume
+
+# Or override with explicit weight/policy files
+printf 'uci\nsetoption name EvalFile value weights/lume.bin\nsetoption name PolicyFile value policy/lume.bin\nisready\nposition startpos\ngo depth 3\n' | ./target/release/lume
 ```
 
 Engine identity over UCI: `id name Lume 0.1.0`. `evolve` only promotes a
@@ -84,8 +88,10 @@ the anchor gate; the engine never learns online during play.
 
 ## Putting trained weights in the repo
 
-The current generation 1 champion (promoted by `train.yml` run `51600653485`)
-is already tracked as `weights/lume.bin` and `policy/lume.bin`.
+The current generation 2 champion (trained locally on 10000 self-play games,
+promoted by gate with 59.4% score / z=1.69) is tracked as `weights/lume.bin`
+and `policy/lume.bin`. The release binaries embed these files at build time,
+so `lume` uses them by default, including in the WASM build.
 
 `runs/` is ignored by git; training artifacts live there and are uploaded as the
 `lume-run` artifact. To publish another champion generation, copy only its

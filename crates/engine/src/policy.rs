@@ -16,6 +16,7 @@ pub const POLICY_FEATURES: usize =
 pub const POLICY_SCALE: i32 = 256;
 
 const POLICY_MAGIC: &[u8; 8] = b"LUMEP001";
+const EMBEDDED_POLICY: &[u8] = include_bytes!("../../../policy/lume.bin");
 
 /// Small linear move-ordering policy distilled from teacher (search) best moves.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -28,6 +29,11 @@ impl Policy {
         Policy {
             weights: vec![0; POLICY_FEATURES],
         }
+    }
+
+    /// Trained policy tracked in the repository, used by the UCI engine by default.
+    pub fn embedded() -> Policy {
+        Self::from_bytes(EMBEDDED_POLICY).expect("embedded policy weights are valid")
     }
 
     pub fn from_weights(weights: &[i32]) -> Result<Policy, String> {
@@ -99,6 +105,10 @@ impl Policy {
 
     pub fn load(path: &Path) -> io::Result<Policy> {
         let bytes = fs::read(path)?;
+        Self::from_bytes(&bytes)
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> io::Result<Policy> {
         let invalid = |message: &str| io::Error::new(io::ErrorKind::InvalidData, message.to_string());
         if bytes.len() < 8 || &bytes[0..8] != POLICY_MAGIC {
             return Err(invalid("bad policy weights magic"));

@@ -1,5 +1,5 @@
 use lume_core::{Board, Color};
-use lume_engine::{Evaluator, SearchLimits, Searcher, FEATURES};
+use lume_engine::{Evaluator, Policy, SearchLimits, Searcher, FEATURES};
 
 #[test]
 fn handcrafted_evaluator_prefers_extra_queen() {
@@ -21,6 +21,13 @@ fn handcrafted_nnue_is_symmetric_under_color_and_rank_flip() {
     // side-to-move perspective, so the evaluation must match.
     let flipped = Board::from_fen("3qk3/8/8/8/8/8/8/4K3 b - - 0 1").unwrap();
     assert_eq!(evaluator.evaluate(&white), evaluator.evaluate(&flipped));
+}
+
+#[test]
+fn embedded_weights_and_policy_load() {
+    let up_queen = Board::from_fen("4k3/8/8/8/8/8/8/3QK3 w - - 0 1").unwrap();
+    assert!(Evaluator::embedded().evaluate(&up_queen) > 0);
+    assert_ne!(Policy::embedded(), Policy::zero());
 }
 
 #[test]
