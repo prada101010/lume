@@ -163,6 +163,17 @@ enum Outcome {
     Draw,
 }
 
+fn status_text(status: GameStatus) -> &'static str {
+    match status {
+        GameStatus::Ongoing => "move limit",
+        GameStatus::Checkmate { .. } => "checkmate",
+        GameStatus::Stalemate => "stalemate",
+        GameStatus::FiftyMove => "fifty-move",
+        GameStatus::Threefold => "threefold",
+        GameStatus::InsufficientMaterial => "insufficient material",
+    }
+}
+
 fn play_game(
     engine_a: &mut UciEngine,
     engine_b: &mut UciEngine,
@@ -170,7 +181,7 @@ fn play_game(
     opening: &[Move],
     limits: &SearchLimits,
     max_plies: usize,
-) -> Result<Outcome, String> {
+) -> Result<(Outcome, GameStatus, usize), String> {
     engine_a.new_game()?;
     engine_b.new_game()?;
     let mut position = Position::startpos();
@@ -219,7 +230,7 @@ fn play_game(
         }
         _ => Outcome::Draw,
     };
-    Ok(outcome)
+    Ok((outcome, status, plies))
 }
 
 fn elo_diff(score: f64) -> f64 {
@@ -251,7 +262,7 @@ pub fn run_arena(config: &ArenaConfig) -> Result<(), String> {
         let (opening, opening_name) = random_opening(&mut rng, opening_len, opening_len);
         for a_white in [true, false] {
             game_number += 1;
-            let outcome = play_game(
+            let (outcome, status, plies) = play_game(
                 &mut engine_a,
                 &mut engine_b,
                 a_white,
@@ -274,8 +285,9 @@ pub fn run_arena(config: &ArenaConfig) -> Result<(), String> {
                 }
             };
             println!(
-                "[arena] game {game_number}/{}: {result} (A white={a_white}, opening={opening_name})",
-                config.games
+                "[arena] game {game_number}/{}: {result} ({}, {plies} plies, A white={a_white}, opening={opening_name})",
+                config.games,
+                status_text(status)
             );
         }
     }
