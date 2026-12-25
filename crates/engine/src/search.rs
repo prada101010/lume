@@ -1,7 +1,6 @@
 use std::cmp::Reverse;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use lume_core::{Board, Color, Move, PieceKind};
 
@@ -18,6 +17,20 @@ const TT_MASK: usize = TT_SIZE - 1;
 const TT_EXACT: u8 = 1;
 const TT_LOWER: u8 = 2;
 const TT_UPPER: u8 = 3;
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn now_ms() -> u64 {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+// Browser WASM has no std clock; depth/node-limited searches still work.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn now_ms() -> u64 {
+    0
+}
 
 #[derive(Clone, Copy, Default)]
 struct TTEntry {
@@ -123,7 +136,7 @@ pub struct Searcher {
     tt: Vec<TTEntry>,
     nodes: u64,
     stop: Arc<AtomicBool>,
-    deadline: Option<Instant>,
+    deadline_ms: Option<u64>,
     max_nodes: Option<u64>,
     stopped: bool,
     killers: [[Move; 2]; MAX_PLY + 1],
@@ -145,7 +158,7 @@ impl Searcher {
             tt: vec![TTEntry::default(); TT_SIZE],
             nodes: 0,
             stop: Arc::new(AtomicBool::new(false)),
-            deadline: None,
+            deadline_ms: None,
             max_nodes: None,
             stopped: false,
             killers: [[Move::NONE; 2]; MAX_PLY + 1],
@@ -201,14 +214,14 @@ impl Searcher {
         stop: Arc<AtomicBool>,
         mut on_info: F,
     ) -> SearchResult {
-        let start = Instant::now();
+        let start = now_ms();
         self.nodes = 0;
         self.stopped = false;
         self.stop = stop;
         self.max_nodes = limits.nodes;
-        self.deadline = limits
+        self.deadline_ms = limits
             .time_budget_ms(pos.board.turn)
-            .map(|ms| start + Duration::from_millis(ms));
+            .map(|ms| start.saturating_add(ms));
         self.killers = [[Move::NONE; 2]; MAX_PLY + 1];
         self.history_heuristic = [[[0; 64]; 64]; 2];
         self.keys.clear();
@@ -227,7 +240,7 @@ impl Searcher {
                 score,
                 depth: 0,
                 nodes: 0,
-                time_ms: start.elapsed().as_millis() as u64,
+                time_ms: now_ms().saturating_sub(start),
                 pv: Vec::new(),
                 aborted: false,
             };
@@ -263,7 +276,7 @@ impl Searcher {
                 depth,
                 score,
                 nodes: self.nodes,
-                time_ms: start.elapsed().as_millis() as u64,
+                time_ms: now_ms().saturating_sub(start),
                 pv,
             };
             on_info(&info);
@@ -278,7 +291,7 @@ impl Searcher {
             score: best_score,
             depth: best_depth,
             nodes: self.nodes,
-            time_ms: start.elapsed().as_millis() as u64,
+            time_ms: now_ms().saturating_sub(start),
             pv: best_pv,
             aborted,
         }
@@ -295,8 +308,8 @@ impl Searcher {
                 return true;
             }
         }
-        if let Some(dl) = self.deadline {
-            if Instant::now() >= dl {
+        if let Some(dl) = self.deadline_ms {
+            if now_ms() >= dl {
                 self.stopped = true;
                 return true;
             }
@@ -320,8 +333,8 @@ impl Searcher {
                 self.stopped = true;
                 return true;
             }
-            if let Some(dl) = self.deadline {
-                if Instant::now() >= dl {
+            if let Some(dl) = self.deadline_ms {
+                if now_ms() >= dl {
                     self.stopped = true;
                     return true;
                 }

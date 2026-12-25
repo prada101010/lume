@@ -86,6 +86,16 @@ the anchor gate; the engine never learns online during play.
    (`train.yml`). Optional GPU backend is still out of scope (CPU-only
    training/search for now).
 
+## Browser extension
+
+`extension/` is a standalone Chrome/Chromium MV3 popup that runs the embedded
+weights through `lume.wasm` (`wasm32-unknown-unknown`). Build the WASM with
+`cargo build -p lume-wasm --target wasm32-unknown-unknown --release`, copy
+`target/wasm32-unknown-unknown/release/lume_wasm.wasm` to `extension/lume.wasm`,
+then load `extension/` via “Load unpacked”. CI also uploads the ready-to-load
+`lume-web-extension` artifact. It only analyzes a pasted FEN; it does not connect
+to Chess.com or any live game.
+
 ## Putting trained weights in the repo
 
 The current generation 2 champion (trained locally on 10000 self-play games,

@@ -94,7 +94,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-wasip1
+          targets: wasm32-wasip1, wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Build wasm engine
         run: cargo build -p lume-engine --bin lume --target wasm32-wasip1 --release
@@ -107,4 +107,17 @@ jobs:
         with:
           name: lume-wasm
           path: dist/lume.wasm
+          retention-days: 30
+      - name: Build browser wasm engine
+        run: cargo build -p lume-wasm --target wasm32-unknown-unknown --release
+      - name: Package web extension
+        run: |
+          mkdir -p extension-dist
+          cp extension/manifest.json extension/popup.html extension/popup.js extension-dist/
+          cp target/wasm32-unknown-unknown/release/lume_wasm.wasm extension-dist/lume.wasm
+      - name: Upload web extension
+        uses: actions/upload-artifact@v4
+        with:
+          name: lume-web-extension
+          path: extension-dist
           retention-days: 30
