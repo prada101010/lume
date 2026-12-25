@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Lume Chess Analyzer</title>
+  <title>Lume Chess Overlay</title>
   <style>
     body { width: 360px; margin: 12px; font: 13px system-ui, sans-serif; }
     h1 { font-size: 15px; margin: 0 0 8px; }
@@ -14,7 +14,7 @@
   </style>
 </head>
 <body>
-  <h1>Lume Chess Analyzer</h1>
+  <h1>Lume Chess Overlay</h1>
   <label for="fen">FEN</label>
   <textarea id="fen">rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1</textarea>
   <div class="row">
@@ -23,7 +23,7 @@
     <button id="go">Analyze</button>
   </div>
   <pre id="out">Loading Lume WASM...</pre>
-  <div class="hint">Runs locally. Standalone position analysis only; not connected to any website or live game.</div>
+  <div class="hint">Runs locally with embedded Lume WASM. Popup analyzes a FEN; on Chess.com a green arrow marks the best move.</div>
   <script src="popup.js"></script>
 </body>
 </html>
