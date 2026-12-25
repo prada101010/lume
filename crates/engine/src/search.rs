@@ -283,7 +283,7 @@ impl Searcher {
         }
 
         let mut best_move = root_moves[0];
-        let mut best_score = 0;
+        let mut best_score: i32 = 0;
         let mut best_depth = 0;
         let mut best_pv = vec![best_move];
         let mut aborted = false;
@@ -841,7 +841,7 @@ impl Searcher {
                 .map(|piece| piece_see_value(piece.kind))
                 .unwrap_or(0);
             let see_score = see(board, mv);
-            return 1_000_000
+            return 1_000_000i32
                 .saturating_add(see_score.saturating_mul(512))
                 .saturating_add(victim * 16)
                 .saturating_sub(attacker)
@@ -958,7 +958,7 @@ fn least_valuable_attacker(
     let tf = (target % 8) as i32;
     let tr = (target / 8) as i32;
     let mut best: Option<(usize, PieceKind, i32)> = None;
-    let mut consider = |from: usize, kind: PieceKind, best: &mut Option<(usize, PieceKind, i32)>| {
+    let consider = |from: usize, kind: PieceKind, best: &mut Option<(usize, PieceKind, i32)>| {
         let value = piece_see_value(kind);
         if best.map(|(_, _, v)| value < v).unwrap_or(true) {
             *best = Some((from, kind, value));
