@@ -1,3 +1,4 @@
+mod arena;
 mod data;
 mod evolve;
 mod pgn;
@@ -11,6 +12,7 @@ use std::time::Instant;
 use lume_core::{perft, Board, Color, Move};
 use lume_engine::{Evaluator, GameStatus, Policy, Position, SearchLimits, Searcher};
 
+use arena::{run_arena, ArenaConfig};
 use data::{write_policy_samples, write_samples};
 use evolve::{run_evolve, EvolveConfig, GateConfig};
 use pgn::read_pgn_path;
@@ -22,6 +24,22 @@ fn flag_value(args: &[String], flag: &str) -> Option<String> {
         .position(|arg| arg == flag)
         .and_then(|index| args.get(index + 1))
         .cloned()
+}
+
+fn flag_values(args: &[String], flag: &str) -> Vec<String> {
+    let mut values = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == flag {
+            if let Some(value) = args.get(i + 1) {
+                values.push(value.clone());
+                i += 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    values
 }
 
 fn parse_flag<T: std::str::FromStr>(args: &[String], flag: &str) -> Result<Option<T>, String> {
@@ -162,6 +180,34 @@ fn command_match(args: &[String]) -> Result<(), String> {
         score_pct
     );
     Ok(())
+}
+
+fn command_arena(args: &[String]) -> Result<(), String> {
+    let engine_a = flag_value(args, "--a").ok_or_else(|| "arena requires --a CMD".to_string())?;
+    let engine_b = flag_value(args, "--b").ok_or_else(|| "arena requires --b CMD".to_string())?;
+    let games = parse_flag::<usize>(args, "--games")?.unwrap_or(4);
+    if games == 0 || games % 2 != 0 {
+        return Err("--games must be a positive even number (paired colors)".to_string());
+    }
+    let opening_plies = parse_flag::<usize>(args, "--opening-plies")?.unwrap_or(4);
+    let max_plies = parse_flag::<usize>(args, "--max-plies")?.unwrap_or(200);
+    if opening_plies > max_plies {
+        return Err("--opening-plies cannot exceed --max-plies".to_string());
+    }
+    let seed = parse_flag::<u64>(args, "--seed")?.unwrap_or(1);
+    let limits = parse_limits(args, 4)?;
+    let config = ArenaConfig {
+        engine_a,
+        engine_b,
+        a_options: flag_values(args, "--a-option"),
+        b_options: flag_values(args, "--b-option"),
+        games,
+        limits,
+        opening_plies,
+        max_plies,
+        seed,
+    };
+    run_arena(&config)
 }
 
 fn command_evolve(args: &[String]) -> Result<(), String> {
@@ -323,6 +369,9 @@ fn print_usage() {
     println!("  lume-lab perft [--depth N] [--fen \"FEN\"]");
     println!("  lume-lab match [--games N] [--depth D | --movetime MS | --nodes N]");
     println!("                  [--opening-plies K] [--seed S] [--max-plies M]");
+    println!("  lume-lab arena --a CMD --b CMD [--a-option NAME=VALUE] [--b-option NAME=VALUE]");
+    println!("                  [--games N (even)] [--depth D | --movetime MS | --nodes N]");
+    println!("                  [--opening-plies K] [--seed S] [--max-plies M]");
     println!("  lume-lab evolve [--dir PATH] [--generations A] [--games G] [--threads T]");
     println!("                  (--threads 0 uses all CPU cores; rerun same --dir to resume)");
     println!("                  [--depth D | --movetime MS | --nodes N] [--opening-plies K]");
@@ -345,6 +394,7 @@ fn main() {
     let result = match args[0].as_str() {
         "perft" => command_perft(&args[1..]),
         "match" => command_match(&args[1..]),
+        "arena" => command_arena(&args[1..]),
         "evolve" => command_evolve(&args[1..]),
         "train-pgn" => command_train_pgn(&args[1..]),
         "-h" | "--help" | "help" => {

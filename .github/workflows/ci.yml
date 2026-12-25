@@ -41,6 +41,8 @@ jobs:
           ./target/release/lume-lab perft --depth 4 --fen "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8"
       - name: Self-play smoke match
         run: ./target/release/lume-lab match --games 2 --depth 3 --opening-plies 4
+      - name: UCI arena smoke test
+        run: ./target/release/lume-lab arena --a ./target/release/lume --b ./target/release/lume --games 2 --depth 1 --opening-plies 2 --max-plies 8 --seed 3
       - name: Evolve smoke test (fresh + resume)
         run: |
           rm -rf runs/ci-smoke

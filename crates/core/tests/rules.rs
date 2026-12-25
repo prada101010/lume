@@ -31,6 +31,22 @@ fn hash_incremental_dan_unmake_konsisten() {
 }
 
 #[test]
+fn null_move_hash_dan_unmake_konsisten() {
+    let mut board =
+        Board::from_fen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1")
+            .unwrap();
+    let before_fen = board.to_fen();
+    let before_hash = board.hash();
+    let undo = board.make_null_move();
+    assert_eq!(board.turn, Color::White);
+    assert_eq!(board.ep, None);
+    assert_eq!(board.hash(), board.compute_hash());
+    board.unmake_null_move(undo);
+    assert_eq!(board.to_fen(), before_fen);
+    assert_eq!(board.hash(), before_hash);
+}
+
+#[test]
 fn en_passant_menghapus_pion_dan_bisa_unmake() {
     let mut board = Board::startpos();
     for uci in ["e2e4", "a7a6", "e4e5", "d7d5"] {

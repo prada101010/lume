@@ -9,8 +9,10 @@ scratch, with evaluation weights that evolve through gated self-play.
 - `crates/core` (`lume-core`): full legal chess rules, FEN, Zobrist hashing,
   make/unmake, repetition/50-move/insufficient-material helpers, perft.
 - `crates/engine` (`lume-engine`): alpha-beta search with iterative deepening,
-  quiescence, transposition table, killer/history move ordering, time management,
-  small quantized king-relative NNUE (384-weight piece-square skip connection +
+  aspiration windows, PVS, null-move pruning, LMR, check extensions, SEE move
+  ordering, SEE/delta pruning in quiescence, transposition table with depth/age
+  replacement, and killer/heuristic/countermove/policy move ordering, time
+  management, small quantized king-relative NNUE (384-weight piece-square skip connection +
   16 hidden units over 49152 sparse `king x piece-slot x square` inputs,
   quantized `i16`/`i32` inference), and a learned linear move-ordering policy
   (`LUMEP001`, 780 weights over piece/from/to/capture/promotion features) used in
@@ -18,8 +20,8 @@ scratch, with evaluation weights that evolve through gated self-play.
   policy by default (`<embedded>`), knows a built-in book of named openings, and
   still supports `setoption name EvalFile value <weights.bin>` and
   `setoption name PolicyFile value <policy.bin>` overrides.
-- `crates/lab` (`lume-lab`): `perft`, Rust-native `match` runner, GM PGN
-  trainer (`train-pgn`), and a self-play evolution loop:
+- `crates/lab` (`lume-lab`): `perft`, Rust-native `match` runner, UCI `arena`
+  benchmark harness, GM PGN trainer (`train-pgn`), and a self-play evolution loop:
   1. self-play games with named opening-book starts (39 lines, randomized line
      and book depth) plus a small per-mille chance of a weaker exploration move;
      each searched position yields an outcome + search-score sample and a
@@ -54,6 +56,12 @@ cargo build --workspace --release
 # Self-play smoke match
 ./target/release/lume-lab match --games 2 --depth 3 --opening-plies 4
 ./target/release/lume-lab match --games 4 --movetime 100 --opening-plies 4
+
+# UCI arena benchmark: paired colors from the same opening, W/D/L and Elo estimate
+./target/release/lume-lab arena --a ./target/release/lume --b /tmp/lume-old \
+  --games 4 --depth 4 --opening-plies 4 --seed 1
+./target/release/lume-lab arena --a ./target/release/lume --b /path/to/stockfish \
+  --b-option "Skill Level=0" --games 4 --movetime 200 --opening-plies 4 --seed 1
 
 # Evolution loop (resumable; rerun the same command to continue from state.txt)
 ./target/release/lume-lab evolve --dir runs/demo --generations 3 --games 24 \

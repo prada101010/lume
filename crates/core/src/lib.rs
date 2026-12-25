@@ -4,7 +4,7 @@ mod board;
 mod movegen;
 mod types;
 
-pub use board::{Board, Undo, Castling};
+pub use board::{Board, Castling, NullUndo, Undo};
 pub use types::{Color, Move, Piece, PieceKind};
 
 /// Count legal leaf nodes up to `depth`.

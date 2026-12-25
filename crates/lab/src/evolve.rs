@@ -44,7 +44,11 @@ impl GameStats {
     }
 }
 
-fn random_opening(rng: &mut Rng, min_plies: usize, max_plies: usize) -> (Vec<Move>, &'static str) {
+pub(crate) fn random_opening(
+    rng: &mut Rng,
+    min_plies: usize,
+    max_plies: usize,
+) -> (Vec<Move>, &'static str) {
     let mut moves = Vec::new();
     if min_plies == 0 || max_plies == 0 {
         return (moves, "none");

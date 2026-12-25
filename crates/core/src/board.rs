@@ -104,6 +104,15 @@ pub struct Undo {
     hash: u64,
 }
 
+/// State needed to undo a null move (search pruning only).
+#[derive(Clone, Copy)]
+pub struct NullUndo {
+    ep: Option<usize>,
+    halfmove: u32,
+    fullmove: u32,
+    hash: u64,
+}
+
 #[derive(Clone)]
 pub struct Board {
     pub squares: [Option<Piece>; 64],
@@ -605,6 +614,37 @@ impl Board {
         }
         self.turn = us;
         self.castling = undo.castling;
+        self.ep = undo.ep;
+        self.halfmove = undo.halfmove;
+        self.fullmove = undo.fullmove;
+        self.hash = undo.hash;
+    }
+
+    /// Pass the turn without moving a piece; used by search pruning only.
+    pub fn make_null_move(&mut self) -> NullUndo {
+        let z = zobrist();
+        let undo = NullUndo {
+            ep: self.ep,
+            halfmove: self.halfmove,
+            fullmove: self.fullmove,
+            hash: self.hash,
+        };
+        let mut hash = self.hash ^ z.side;
+        if let Some(ep) = self.ep {
+            hash ^= z.ep_file[file_of(ep) as usize];
+        }
+        self.ep = None;
+        self.halfmove += 1;
+        if self.turn == Color::Black {
+            self.fullmove += 1;
+        }
+        self.turn = self.turn.opposite();
+        self.hash = hash;
+        undo
+    }
+
+    pub fn unmake_null_move(&mut self, undo: NullUndo) {
+        self.turn = self.turn.opposite();
         self.ep = undo.ep;
         self.halfmove = undo.halfmove;
         self.fullmove = undo.fullmove;
