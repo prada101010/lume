@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::thread;
 
 use lume_core::{Board, Color, Move};
-use lume_engine::{Evaluator, GameStatus, Policy, Position, SearchLimits, Searcher};
+use lume_engine::{
+    parse_line, Evaluator, GameStatus, Policy, Position, SearchLimits, Searcher, OPENINGS,
+};
 
 use crate::data::{
     read_policy_samples, read_samples, write_policy_samples, write_samples, PolicySample, Sample,
@@ -42,10 +44,20 @@ impl GameStats {
     }
 }
 
-fn random_opening(rng: &mut Rng, plies: usize) -> Vec<Move> {
-    let mut board = Board::startpos();
+fn random_opening(rng: &mut Rng, plies: usize) -> (Vec<Move>, &'static str) {
     let mut moves = Vec::with_capacity(plies);
-    for _ in 0..plies {
+    if plies == 0 {
+        return (moves, "none");
+    }
+    let line = &OPENINGS[rng.below(OPENINGS.len())];
+    let book = parse_line(line).expect("opening book line is legal");
+    let mut board = Board::startpos();
+    for &mv in book.iter().take(plies) {
+        board.make_move(mv);
+        moves.push(mv);
+    }
+    let from_book_len = moves.len();
+    while moves.len() < plies {
         let legal = board.legal_moves();
         if legal.is_empty() {
             break;
@@ -54,7 +66,12 @@ fn random_opening(rng: &mut Rng, plies: usize) -> Vec<Move> {
         board.make_move(mv);
         moves.push(mv);
     }
-    moves
+    let name = if moves.len() == from_book_len {
+        line.name
+    } else {
+        "Random"
+    };
+    (moves, name)
 }
 
 fn apply_opening(position: &mut Position, opening: &[Move]) {
@@ -117,7 +134,7 @@ fn play_selfplay_game(
     total_games: usize,
 ) -> (Vec<Sample>, Vec<PolicySample>, GameStats) {
     let mut rng = Rng::new(seed);
-    let opening = random_opening(&mut rng, opening_plies.min(max_plies));
+    let (opening, opening_name) = random_opening(&mut rng, opening_plies.min(max_plies));
     let mut position = Position::startpos();
     apply_opening(&mut position, &opening);
     let mut plies = opening.len();
@@ -162,7 +179,7 @@ fn play_selfplay_game(
         _ => stats.draws = 1,
     }
     println!(
-        "[evolve] selfplay game {game_number}/{total_games}: {} ({}, {plies} plies, {} samples)",
+        "[evolve] selfplay game {game_number}/{total_games}: {} ({}, {plies} plies, {} samples, opening={opening_name})",
         result_text(result),
         status_text(status),
         boards.len()
@@ -375,7 +392,7 @@ pub fn run_gate(
     let max_pairs = config.max_pairs.max(1);
     let mut opening_rng = Rng::new(config.seed ^ 0x4F50_454E_494E_4753);
     let openings: Vec<Vec<Move>> = (0..max_pairs)
-        .map(|_| random_opening(&mut opening_rng, config.opening_plies))
+        .map(|_| random_opening(&mut opening_rng, config.opening_plies).0)
         .collect();
 
     let mut champion_stats = PairedStats::default();
@@ -483,6 +500,7 @@ pub struct EvolveConfig {
     pub train: TrainConfig,
     pub gate: GateConfig,
     pub init: Option<PathBuf>,
+    pub init_policy: Option<PathBuf>,
     pub seed: u64,
 }
 
@@ -493,6 +511,7 @@ struct RunState {
     champion_file: String,
     policy_file: String,
     anchor_file: String,
+    anchor_policy_file: String,
 }
 
 fn state_path(dir: &Path) -> PathBuf {
@@ -510,6 +529,7 @@ fn load_state(dir: &Path) -> Result<Option<RunState>, String> {
     let mut champion_file = None;
     let mut policy_file = None;
     let mut anchor_file = None;
+    let mut anchor_policy_file = Some("policy/gen-0000.bin".to_string());
     for line in text.lines() {
         let Some((key, value)) = line.split_once('=') else {
             continue;
@@ -520,6 +540,7 @@ fn load_state(dir: &Path) -> Result<Option<RunState>, String> {
             "champion_file" => champion_file = Some(value.trim().to_string()),
             "policy_file" => policy_file = Some(value.trim().to_string()),
             "anchor_file" => anchor_file = Some(value.trim().to_string()),
+            "anchor_policy_file" => anchor_policy_file = Some(value.trim().to_string()),
             _ => {}
         }
     }
@@ -536,6 +557,8 @@ fn load_state(dir: &Path) -> Result<Option<RunState>, String> {
             champion_file,
             policy_file,
             anchor_file,
+            anchor_policy_file: anchor_policy_file
+                .unwrap_or_else(|| "policy/gen-0000.bin".to_string()),
         })),
         _ => Err(format!("incomplete state file {}", path.display())),
     }
@@ -543,12 +566,13 @@ fn load_state(dir: &Path) -> Result<Option<RunState>, String> {
 
 fn save_state(dir: &Path, state: &RunState) -> Result<(), String> {
     let content = format!(
-        "attempt={}\nchampion_gen={}\nchampion_file={}\npolicy_file={}\nanchor_file={}\n",
+        "attempt={}\nchampion_gen={}\nchampion_file={}\npolicy_file={}\nanchor_file={}\nanchor_policy_file={}\n",
         state.attempt,
         state.champion_gen,
         state.champion_file,
         state.policy_file,
-        state.anchor_file
+        state.anchor_file,
+        state.anchor_policy_file
     );
     write_atomic(&state_path(dir), content.as_bytes())
         .map_err(|err| format!("write state: {err}"))
@@ -571,12 +595,17 @@ fn init_run(config: &EvolveConfig) -> Result<RunState, String> {
             .map_err(|err| format!("load init weights {}: {err}", path.display()))?,
         None => Evaluator::handcrafted(),
     };
+    let policy = match &config.init_policy {
+        Some(path) => Policy::load(path)
+            .map_err(|err| format!("load init policy {}: {err}", path.display()))?,
+        None => Policy::zero(),
+    };
     let gen0 = config.dir.join("weights/gen-0000.bin");
     evaluator
         .save(&gen0)
         .map_err(|err| format!("save initial weights: {err}"))?;
     let policy0 = config.dir.join("policy/gen-0000.bin");
-    Policy::zero()
+    policy
         .save(&policy0)
         .map_err(|err| format!("save initial policy: {err}"))?;
     let state = RunState {
@@ -585,6 +614,7 @@ fn init_run(config: &EvolveConfig) -> Result<RunState, String> {
         champion_file: "weights/gen-0000.bin".to_string(),
         policy_file: "policy/gen-0000.bin".to_string(),
         anchor_file: "weights/gen-0000.bin".to_string(),
+        anchor_policy_file: "policy/gen-0000.bin".to_string(),
     };
     save_state(&config.dir, &state)?;
     Ok(state)
@@ -648,7 +678,13 @@ fn learn_from_evolve(config: &EvolveConfig) -> Result<(), String> {
         })?;
         let anchor = Evaluator::load(&anchor_path)
             .map_err(|err| format!("load anchor {}: {err}", anchor_path.display()))?;
-        let anchor_policy = Policy::zero();
+        let anchor_policy_path = config.dir.join(&state.anchor_policy_file);
+        let anchor_policy = Policy::load(&anchor_policy_path).map_err(|err| {
+            format!(
+                "load anchor policy {}: {err}",
+                anchor_policy_path.display()
+            )
+        })?;
 
         println!(
             "[evolve] attempt {attempt}: self-play {} games on {threads} threads ({}, opening {} plies)",

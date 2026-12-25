@@ -11,7 +11,7 @@ use std::thread;
 
 use lume_core::Move;
 use lume_engine::{
-    Evaluator, Policy, Position, SearchInfo, SearchLimits, Searcher, MATE, MATE_BOUND,
+    book_move, Evaluator, Policy, Position, SearchInfo, SearchLimits, Searcher, MATE, MATE_BOUND,
 };
 
 const ENGINE_NAME: &str = "Lume 0.1.0";
@@ -97,6 +97,16 @@ fn worker_loop(rx: Receiver<Command>) {
                 searcher.clear();
             }
             Command::Go { limits, stop } => {
+                let reply = if position.from_startpos {
+                    book_move(&position.moves)
+                } else {
+                    None
+                };
+                if let Some((mv, name)) = reply {
+                    send_line(&format!("info string opening {name}"));
+                    send_line(&format!("bestmove {}", mv.to_uci()));
+                    continue;
+                }
                 let result = searcher.search(&position, &limits, stop, |info| print_info(info));
                 if result.best_move == Move::NONE {
                     send_line("info string no legal moves");
@@ -369,6 +379,16 @@ fn main() {
             },
             "go" => {
                 let limits = parse_go(&tokens[1..]);
+                let reply = if position.from_startpos {
+                    book_move(&position.moves)
+                } else {
+                    None
+                };
+                if let Some((mv, name)) = reply {
+                    send_line(&format!("info string opening {name}"));
+                    send_line(&format!("bestmove {}", mv.to_uci()));
+                    continue;
+                }
                 let result = searcher.search_local(&position, &limits, print_info);
                 if result.best_move == Move::NONE {
                     send_line("info string no legal moves");

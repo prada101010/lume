@@ -181,6 +181,7 @@ fn command_evolve(args: &[String]) -> Result<(), String> {
     let z_accept = parse_flag::<f64>(args, "--z")?.unwrap_or(1.64);
     let z_anchor = parse_flag::<f64>(args, "--anchor-z")?.unwrap_or(1.64);
     let init = flag_value(args, "--init").map(PathBuf::from);
+    let init_policy = flag_value(args, "--init-policy").map(PathBuf::from);
 
     if attempts == 0 {
         return Err("--generations must be positive".to_string());
@@ -243,6 +244,7 @@ fn command_evolve(args: &[String]) -> Result<(), String> {
         train,
         gate,
         init,
+        init_policy,
         seed,
     };
     run_evolve(&config)
@@ -254,11 +256,14 @@ fn print_usage() {
     println!("  lume-lab match [--games N] [--depth D | --movetime MS | --nodes N]");
     println!("                  [--opening-plies K] [--seed S] [--max-plies M]");
     println!("  lume-lab evolve [--dir PATH] [--generations A] [--games G] [--threads T]");
+    println!("                  (--threads 0 uses all CPU cores; rerun same --dir to resume)");
     println!("                  [--depth D | --movetime MS | --nodes N] [--opening-plies K]");
     println!("                  [--max-plies M] [--replay R] [--explore PERMILLE]");
     println!("                  [--epochs E] [--lr L] [--temp T]");
     println!("                  [--min-pairs P] [--max-pairs P] [--anchor-pairs P]");
-    println!("                  [--z Z] [--anchor-z Z] [--init WEIGHTS.bin] [--seed S]");
+    println!("                  [--z Z] [--anchor-z Z] [--seed S]");
+    println!("                  [--init WEIGHTS.bin] [--init-policy POLICY.bin]");
+    println!("                  rerun with the same --dir to resume from state.txt");
 }
 
 fn main() {

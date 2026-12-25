@@ -15,13 +15,13 @@ scratch, with evaluation weights that evolve through gated self-play.
   quantized `i16`/`i32` inference), and a learned linear move-ordering policy
   (`LUMEP001`, 780 weights over piece/from/to/capture/promotion features) used in
   quiet-move ordering. UCI binary `lume` uses the tracked trained weights and
-  policy by default (`<embedded>`), and still supports
-  `setoption name EvalFile value <weights.bin>` and
+  policy by default (`<embedded>`), knows a built-in book of named openings, and
+  still supports `setoption name EvalFile value <weights.bin>` and
   `setoption name PolicyFile value <policy.bin>` overrides.
 - `crates/lab` (`lume-lab`): `perft`, Rust-native `match` runner, and a
   self-play evolution loop:
-  1. self-play games with randomized openings (parallel threads) plus a small
-     per-mille chance of a weaker exploration move; each searched position
+  1. self-play games with named opening-book starts (randomized lines) plus a
+     small per-mille chance of a weaker exploration move; each searched position
      yields an outcome + search-score sample and a teacher best-move policy label,
   2. sparse logistic-regression training for NNUE on blended WDL outcome and
      dense search-score targets, plus softmax distillation of teacher moves into
@@ -56,7 +56,11 @@ cargo build --workspace --release
 
 # Evolution loop (resumable; rerun the same command to continue from state.txt)
 ./target/release/lume-lab evolve --dir runs/demo --generations 3 --games 24 \
-  --depth 4 --opening-plies 4 --max-plies 160 --threads 4 --explore 30 --seed 1
+  --depth 4 --opening-plies 4 --max-plies 160 --threads 0 --explore 30 --seed 1
+
+# Start a fresh run seeded from the repo's trained NNUE + policy
+./target/release/lume-lab evolve --dir runs/from-repo --generations 1 --games 100 \
+  --init weights/lume.bin --init-policy policy/lume.bin --threads 0
 
 # Same training through GitHub Actions (artifact = runs/train + train.log)
 gh workflow run train.yml --repo prada101010/lume \

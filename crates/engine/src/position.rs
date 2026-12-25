@@ -5,6 +5,8 @@ use lume_core::{Board, Color, Move};
 pub struct Position {
     pub board: Board,
     pub history: Vec<u64>,
+    pub moves: Vec<Move>,
+    pub from_startpos: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +26,8 @@ impl Position {
         Position {
             board,
             history: vec![hash],
+            moves: Vec::new(),
+            from_startpos: true,
         }
     }
 
@@ -33,12 +37,15 @@ impl Position {
         Ok(Position {
             board,
             history: vec![hash],
+            moves: Vec::new(),
+            from_startpos: false,
         })
     }
 
     pub fn apply(&mut self, mv: Move) {
         self.board.make_move(mv);
         self.history.push(self.board.hash());
+        self.moves.push(mv);
     }
 
     pub fn apply_uci(&mut self, text: &str) -> Result<Move, String> {

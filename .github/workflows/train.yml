@@ -19,8 +19,8 @@ on:
         description: "Maximum plies per game"
         default: "120"
       threads:
-        description: "Self-play worker threads"
-        default: "2"
+        description: "Self-play worker threads (0 = all cores)"
+        default: "0"
       seed:
         description: "Random seed"
         default: "1"
@@ -54,6 +54,9 @@ on:
       init:
         description: "Optional existing weights file to seed a fresh run"
         default: ""
+      init_policy:
+        description: "Optional existing policy file to seed a fresh run"
+        default: ""
 
 jobs:
   train:
@@ -84,6 +87,7 @@ jobs:
           ANCHOR_PAIRS: ${{ inputs.anchor_pairs }}
           Z: ${{ inputs.z }}
           INIT: ${{ inputs.init }}
+          INIT_POLICY: ${{ inputs.init_policy }}
         run: |
           ARGS=(--dir runs/train --generations "$GEN" --games "$GAMES" --depth "$DEPTH"
                 --opening-plies "$OPENING_PLIES" --max-plies "$MAX_PLIES"
@@ -93,6 +97,9 @@ jobs:
                 --anchor-pairs "$ANCHOR_PAIRS" --z "$Z")
           if [ -n "$INIT" ]; then
             ARGS+=(--init "$INIT")
+          fi
+          if [ -n "$INIT_POLICY" ]; then
+            ARGS+=(--init-policy "$INIT_POLICY")
           fi
           ./target/release/lume-lab evolve "${ARGS[@]}" | tee train.log
       - name: Show champion state
